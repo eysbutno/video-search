@@ -1,0 +1,27 @@
+# script metadata (for clip processing, mainly)
+script:
+  # settings for download processing
+  download:
+    raw_dir: data/raw  # relative to the repo root
+    mega_client: "%LOCALAPPDATA%/MEGAcmd/MEGAclient.exe"
+    max_gbps: 35 
+    max_connections: 5
+
+  # settings for the proxy videos used for analysis
+  proxy:
+    max_clip_len: 30      # claude says 30-60s @ 1fps is probably fine 
+    min_clip_len: 2       # probably not useful 99% of the time
+    max_res: 512          # claude says it's probably fine, seems to track (512p, not 512 pixels total)
+    fps: 1                # doubt I need more than that?
+    scene_threshold: 27   # PySceneDetect ContentDetector; lower = more cuts
+    proxy_dir: data/proxy  # relative to the repo root
+
+  # settings for the whole-video ("fuzzy") embedding
+  embed:
+    transcript_weight: 0.5  # 0 = only the average of the clips, 1 = only the transcript
+
+# modeel names/settings
+models:
+    transcribe_model: turbo          # Whisper model name: tiny, base, small, medium, large, turbo
+    embed_model: Qwen/Qwen3-VL-Embedding-2B
+
