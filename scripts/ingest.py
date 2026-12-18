@@ -1,13 +1,18 @@
-"""Run the whole pipeline on every video in a MEGA folder and store the results.
+"""Run the pipeline on a MEGA folder or one local video and store the results.
 
-Each video is downloaded (step 01), cut into clips and transcribed (02) and embedded
+Each MEGA video is downloaded (step 01), cut into clips and transcribed (02) and embedded
 (03), then its clips and the whole video are added to the database. Several videos are
 processed at once: script.ingest in config.yaml sets how many processes run steps 02 and
 03, each with its own copy of the model.
 
+With --file, one video already on disk goes through steps 02 and 03 only. It is read in
+place, not copied, and needs no MEGA sign-in.
+
 Safe to stop and rerun: finished videos are skipped and failed ones are retried last.
 
-Usage: python scripts/ingest.py /Videos --limit 5
+Usage:
+  python scripts/ingest.py /Videos --limit 5
+  python scripts/ingest.py --file clip.mp4
 """
 
 import argparse
@@ -57,11 +62,15 @@ def _load_config() -> dict[str, Any]:
 # libraries and model it needs.
 
 
+def _hash_file(path: Path) -> str:
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
 def _download(path: str, handle: str) -> tuple[Path, str]:
     """Download a video and return its local path and sha256."""
     raw = importlib.import_module("01_sync_mega").download(path, handle)
-    with open(raw, "rb") as f:
-        return raw, hashlib.file_digest(f, "sha256").hexdigest()
+    return raw, _hash_file(raw)
 
 
 def _prepare(raw: Path) -> Path:
@@ -219,6 +228,46 @@ def ingest(folder: str, limit: int | None = None) -> int:
         conn.close()
 
 
+def ingest_file(path: str | Path) -> bool:
+    """Run one local video through steps 02 and 03 and store it; return whether it worked.
+
+    Local videos have no MEGA handle, so they are registered as "local:<sha256>". A file
+    that was moved or renamed is therefore still recognized as done.
+    """
+    source = Path(path).resolve()
+    if not source.is_file():
+        raise FileNotFoundError(f"No such video: {source}")
+    model = _load_config()["models"]["embed_model"]
+
+    sha256 = _hash_file(source)
+    handle = f"local:{sha256}"
+    conn = db.connect()
+    try:
+        db.add_files(conn, {handle: str(source)})
+        if db.file_statuses(conn)[handle] == "done":
+            print(f"{source}: already done")
+            return True
+
+        stage = "prepare"
+        try:
+            print(f"{source}: preparing clips and transcript", flush=True)
+            clip_dir = _prepare(source)
+            stage = "embed"
+            print(f"{source}: embedding", flush=True)
+            segments = _embed(clip_dir)
+        except Exception as e:
+            error = f"{type(e).__name__}: {e}"
+            db.mark_failed(conn, handle, f"{stage}: {error}")
+            print(f"{source}: FAILED ({stage}): {error}")
+            return False
+
+        db.save_video(conn, handle, sha256, model, segments)
+        print(f"{source}: done, {len(segments) - 1} clips in {clip_dir}")
+        return True
+    finally:
+        conn.close()
+
+
 def _positive(value: str) -> int:
     number = int(value)
     if number < 1:
@@ -228,15 +277,29 @@ def _positive(value: str) -> int:
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(errors="replace")  # video names may not fit the console encoding
-    parser = argparse.ArgumentParser(description="Ingest every video in a MEGA folder.")
+    parser = argparse.ArgumentParser(
+        description="Ingest every video in a MEGA folder, or one local video."
+    )
     parser.add_argument(
         "folder",
         nargs="?",
-        default=_load_config()["script"]["ingest"]["mega_folder"],
         help="remote MEGA folder, e.g. /Videos (default: script.ingest.mega_folder)",
     )
-    parser.add_argument("--limit", type=_positive, help="process at most this many videos")
+    parser.add_argument("--file", type=Path, help="ingest this local video instead of a MEGA folder")
+    parser.add_argument(
+        "--limit", type=_positive, help="process at most this many videos from the MEGA folder"
+    )
     args = parser.parse_args()
-    if not args.folder:
-        parser.error("give a MEGA folder, or set script.ingest.mega_folder in config.yaml")
-    sys.exit(1 if ingest(args.folder, args.limit) else 0)
+    if args.file is not None:
+        if args.folder or args.limit:
+            parser.error("--file can't be combined with a MEGA folder or --limit")
+        if not args.file.is_file():
+            parser.error(f"no such file: {args.file}")
+        sys.exit(0 if ingest_file(args.file) else 1)
+
+    folder = args.folder or _load_config()["script"]["ingest"]["mega_folder"]
+    if not folder:
+        parser.error(
+            "give a MEGA folder or --file, or set script.ingest.mega_folder in config.yaml"
+        )
+    sys.exit(1 if ingest(folder, args.limit) else 0)
