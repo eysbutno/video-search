@@ -17,7 +17,7 @@ Local multimodal video search. Videos from MEGA → clips → Qwen3-VL-Embedding
 - Every pipeline step is idempotent: check files.status in SQLite, skip done work.
 - All embeddings are L2-normalized before storage or search.
 - Paths and settings come from config.yaml, never hardcoded.
-- Python 3.11, type hints, no new dependencies without asking.
+- Python 3.12, type hints, no new dependencies without asking.
 
 ## Commands
 - python scripts/ingest.py --limit 5   # small test run

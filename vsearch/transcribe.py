@@ -11,7 +11,7 @@ import shutil
 import subprocess
 from functools import lru_cache
 from pathlib import Path
-from typing import TypedDict
+from typing import Any, TypedDict
 
 import whisper
 import yaml
@@ -25,9 +25,17 @@ class Segment(TypedDict):
     text: str
 
 
-def _load_config() -> str:
+def _load_config() -> dict[str, Any]:
     with open(ROOT / "config.yaml", encoding="utf-8") as f:
-        return yaml.safe_load(f)["models"]["transcribe_model"]
+        return yaml.safe_load(f)["models"]
+
+
+def _is_speech(segment: dict[str, Any], no_speech_threshold: float, min_word_prob: float) -> bool:
+    """False for text Whisper made up over silence, music or noise."""
+    words = segment.get("words") or []
+    if not words or segment["no_speech_prob"] > no_speech_threshold:
+        return False
+    return sum(w["probability"] for w in words) / len(words) >= min_word_prob
 
 
 def _has_audio(path: str | Path) -> bool:
@@ -56,11 +64,21 @@ def transcribe(path: str | Path) -> list[Segment]:
     if not _has_audio(path):
         return []
 
-    model = _load_model(_load_config())
-    result = model.transcribe(str(path), fp16=model.device.type == "cuda")
+    config = _load_config()
+    model = _load_model(config["transcribe_model"])
+    # Word timestamps give per-word probabilities (used by _is_speech) and keep segment
+    # times inside the audio. Not conditioning on previous text stops one made-up line
+    # from repeating into the following windows.
+    result = model.transcribe(
+        str(path),
+        fp16=model.device.type == "cuda",
+        word_timestamps=True,
+        condition_on_previous_text=False,
+    )
     return [
         {"start": s["start"], "end": s["end"], "text": s["text"].strip()}
         for s in result["segments"]
+        if _is_speech(s, config["no_speech_threshold"], config["min_word_prob"])
     ]
 
 

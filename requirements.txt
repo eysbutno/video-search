@@ -1,0 +1,32 @@
+# Python 3.11. Install with: pip install -r requirements.txt
+#
+# Not installed by pip, must be set up separately:
+#   - ffmpeg + ffprobe on PATH   (winget install Gyan.FFmpeg)
+#   - MEGAcmd                    (https://mega.io/cmd, then run `mega-login` once)
+
+# CUDA 12.8 wheels: the RTX 5070 Ti (Blackwell) needs cu128 or newer.
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.8.0
+torchvision==0.23.0
+
+# Embedding model (Qwen/Qwen3-VL-Embedding-2B), loaded through sentence-transformers.
+# Versions are from the model card.
+sentence-transformers
+transformers>=4.57.0
+qwen-vl-utils>=0.0.14
+
+# Transcription
+openai-whisper
+
+# Clip preparation
+opencv-python
+scenedetect
+
+# Index + API
+faiss-cpu
+fastapi
+uvicorn
+
+# Shared
+numpy
+pyyaml

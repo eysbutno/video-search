@@ -37,5 +37,8 @@ db:
 # modeel names/settings
 models:
     transcribe_model: turbo          # Whisper model name: tiny, base, small, medium, large, turbo
+    # Whisper invents text ("Thank you.") over silence, music and noise. A segment is dropped if:
+    no_speech_threshold: 0.6         # its no-speech probability is above this (turbo almost always reports 0), or
+    min_word_prob: 0.75              # its words' mean probability is below this (real speech ~0.93+, made-up text <=0.69 in tests)
     embed_model: Qwen/Qwen3-VL-Embedding-2B
 
