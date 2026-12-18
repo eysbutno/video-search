@@ -14,6 +14,7 @@ script:
     max_res: 512          # claude says it's probably fine, seems to track (512p, not 512 pixels total)
     fps: 1                # doubt I need more than that?
     scene_threshold: 27   # PySceneDetect ContentDetector; lower = more cuts
+    hwaccel: cuda         # ffmpeg -hwaccel for decoding the raw video (NVDEC); null = CPU
     proxy_dir: data/proxy  # relative to the repo root
 
   # settings for the whole-video ("fuzzy") embedding

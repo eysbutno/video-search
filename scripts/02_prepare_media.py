@@ -13,6 +13,8 @@ import argparse
 import hashlib
 import json
 import math
+import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -45,42 +47,55 @@ def _open_writer(path: Path, codec: str, fps: float, size: tuple[int, int]) -> c
     return writer
 
 
-def _proxy_size(width: int, height: int, max_res: int) -> tuple[int, int]:
-    """Scale the shorter side down to max_res (never up), keeping dimensions even."""
-    scale = min(1.0, max_res / min(width, height))
-    return max(2, round(width * scale / 2) * 2), max(2, round(height * scale / 2) * 2)
+def _count_frames(video: Path) -> int:
+    command = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets",
+               "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", str(video)]
+    result = subprocess.run(command, capture_output=True, text=True, check=True)
+    return int(result.stdout.strip() or 0)
 
 
-def _write_proxy(source: Path, proxy: Path, fps: float, max_res: int) -> int:
-    """Write a lossless reduced copy of source and return its frame count."""
-    capture = cv2.VideoCapture(str(source))
-    writer: cv2.VideoWriter | None = None
-    size = (0, 0)
-    count = 0
-    try:
-        while capture.grab():
-            # Sample by timestamp rather than frame number, so variable-fps video works.
-            seconds = capture.get(cv2.CAP_PROP_POS_MSEC) / 1000
-            if seconds + 1e-3 < count / fps:
-                continue
-            ok, frame = capture.retrieve()
-            if not ok:
-                continue
-            if writer is None:
-                size = _proxy_size(frame.shape[1], frame.shape[0], max_res)
-                writer = _open_writer(proxy, "FFV1", fps, size)
-            frame = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
-            # Repeat the frame across timestamp gaps to keep the proxy in sync.
-            while count / fps <= seconds + 1e-3:
-                writer.write(frame)
-                count += 1
-        if count == 1:  # the embedding model needs at least two frames
-            writer.write(frame)
-            count += 1
-    finally:
-        capture.release()
-        if writer is not None:
-            writer.release()
+def _run_ffmpeg(source: Path, proxy: Path, filters: str, hwaccel: str | None) -> None:
+    command = ["ffmpeg", "-y", "-v", "error", "-nostdin"]
+    if hwaccel:
+        # Decode on the GPU; ffmpeg falls back to the CPU for codecs it can't decode.
+        command += ["-hwaccel", hwaccel]
+    command += ["-i", str(source), "-map", "0:v:0", "-an", "-sn", "-dn",
+                "-vf", filters, "-c:v", "ffv1", str(proxy)]
+    subprocess.run(command, capture_output=True, text=True, check=True)
+
+
+def _write_proxy(
+    source: Path, proxy: Path, fps: float, max_res: int, hwaccel: str | None
+) -> int:
+    """Write a lossless reduced copy of source and return its frame count.
+
+    Decoding every source frame is the slow part, so it runs on the GPU (hwaccel).
+    Frames are dropped to fps before scaling, so the CPU only scales the kept frames.
+    """
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+        raise RuntimeError("ffmpeg and ffprobe must be on PATH")
+    # Scale the shorter side down to max_res (never up), keeping dimensions even.
+    s = f"min(1,{max_res}/min(iw,ih))"
+    scale = f"scale=w='max(2,round(iw*{s}/2)*2)':h='max(2,round(ih*{s}/2)*2)':flags=area"
+    # fps samples by timestamp, so variable-fps video stays in sync.
+    filters = f"fps={fps},{scale}"
+
+    def run(extra: str = "") -> int:
+        try:
+            _run_ffmpeg(source, proxy, filters + extra, hwaccel)
+        except subprocess.CalledProcessError as e:
+            if not hwaccel:
+                raise RuntimeError(f"ffmpeg failed on {source}: {e.stderr.strip()}") from e
+            # Some GPU decode failures are fatal rather than falling back; retry on CPU.
+            try:
+                _run_ffmpeg(source, proxy, filters + extra, None)
+            except subprocess.CalledProcessError as e2:
+                raise RuntimeError(f"ffmpeg failed on {source}: {e2.stderr.strip()}") from e2
+        return _count_frames(proxy)
+
+    count = run()
+    if count == 1:  # the embedding model needs at least two frames
+        count = run(",tpad=stop=1:stop_mode=clone")
     if count == 0:
         raise RuntimeError(f"Could not read any video frames from {source}")
     return count
@@ -167,7 +182,9 @@ def prepare(path: str | Path) -> Path:
     # Build in a temp dir and rename, so an interrupted run never looks complete.
     with tempfile.TemporaryDirectory(dir=proxy_dir, prefix=".partial-") as tmp:
         proxy = Path(tmp) / "proxy.mkv"
-        frame_count = _write_proxy(source, proxy, fps, settings["max_res"])
+        frame_count = _write_proxy(
+            source, proxy, fps, settings["max_res"], settings.get("hwaccel")
+        )
 
         # At least two frames, because the embedding model rejects one-frame clips.
         min_len = max(2, round(settings["min_clip_len"] * fps))

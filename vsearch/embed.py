@@ -12,7 +12,7 @@ def _load_config() -> str:
 
 @lru_cache(maxsize=1)
 def get_model() -> SentenceTransformer:
-    return SentenceTransformer(_load_config())
+    return SentenceTransformer(_load_config(), processor_kwargs={"cap_pixels_per_frame": True})
 
 def _normalize(vector: np.ndarray) -> np.ndarray:
     # precision error :D so have to renormalize
