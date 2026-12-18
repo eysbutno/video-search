@@ -34,6 +34,7 @@ script:
 # where the SQLite database lives
 db:
   path: data/media.db  # relative to the repo root
+  index_path: data/index.faiss  # FAISS index built from the embeddings, relative to the repo root
 
 # modeel names/settings
 models:

@@ -10,7 +10,8 @@ Tables:
 
 import sqlite3
 from pathlib import Path
-from typing import TypedDict
+from collections.abc import Iterable
+from typing import Any, TypedDict
 
 import numpy as np
 import yaml
@@ -127,3 +128,32 @@ def save_video(
             "UPDATE files SET status = 'done', sha256 = ?, error = NULL WHERE mega_handle = ?",
             (sha256, handle),
         )
+
+def load_embeddings(conn, model: str) -> tuple[np.ndarray, np.ndarray]:
+    """Return (segment ids, N x dim float32 matrix) for one model, for building FAISS."""
+    rows = conn.execute(
+        "SELECT e.segment_id, e.vec FROM embeddings e "
+        "JOIN segments s ON s.id = e.segment_id "
+        "WHERE e.model = ? AND s.deleted = 0 ORDER BY e.segment_id", (model,)
+    ).fetchall()
+    ids = np.array([r[0] for r in rows], dtype=np.int64)
+    vecs = np.stack([np.frombuffer(r[1], dtype=np.float32) for r in rows]) if rows else np.empty((0, 0), np.float32)
+    return ids, vecs
+
+def get_segments(conn: sqlite3.Connection, ids: Iterable[int]) -> list[dict[str, Any]]:
+    """Return segment rows with their file path, for turning search hits into results.
+
+    Rows come back in the order of ids (best hit first), skipping ids that don't exist.
+    ids may be a numpy array, such as the ids FAISS returns; FAISS's -1 for "no result"
+    is skipped.
+    """
+    ids = [int(i) for i in ids if i >= 0]  # sqlite3 can't bind numpy ints
+    if not ids:
+        return []
+    # Set the row factory on this cursor only, so the caller's connection is unchanged.
+    cursor = conn.cursor()
+    cursor.row_factory = sqlite3.Row
+    q = ("SELECT s.*, f.mega_path FROM segments s JOIN files f USING (mega_handle) "
+         f"WHERE s.id IN ({','.join('?' * len(ids))})")
+    rows = {r["id"]: dict(r) for r in cursor.execute(q, ids)}
+    return [rows[i] for i in ids if i in rows]
