@@ -18,7 +18,21 @@ script:
 
   # settings for the whole-video ("fuzzy") embedding
   embed:
-    transcript_weight: 0.5  # 0 = only the average of the clips, 1 = only the transcript
+    transcript_weight: 0.3  # 0 = only the average of the clips, 1 = only the transcript
+
+  # settings for ingest.py, which runs the whole pipeline on a MEGA folder
+  ingest:
+    mega_folder: null     # folder to ingest if none is given, e.g. /Videos (includes subfolders)
+    video_extensions: [mp4, mov, m4v, mkv, avi, webm, wmv, flv, mpeg, mpg, ts] # note: haven't tested if Qwen accepts more than mp4/mov?
+
+    # Videos to process at once. Each worker loads its own copy of the model, so lower
+    # these if you run out of VRAM.
+    prepare_workers: 2    # clips + Whisper
+    embed_workers: 2      # Qwen embedder
+
+# where the SQLite database lives
+db:
+  path: data/media.db  # relative to the repo root
 
 # modeel names/settings
 models:

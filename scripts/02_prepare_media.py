@@ -74,6 +74,9 @@ def _write_proxy(source: Path, proxy: Path, fps: float, max_res: int) -> int:
             while count / fps <= seconds + 1e-3:
                 writer.write(frame)
                 count += 1
+        if count == 1:  # the embedding model needs at least two frames
+            writer.write(frame)
+            count += 1
     finally:
         capture.release()
         if writer is not None:
@@ -166,7 +169,8 @@ def prepare(path: str | Path) -> Path:
         proxy = Path(tmp) / "proxy.mkv"
         frame_count = _write_proxy(source, proxy, fps, settings["max_res"])
 
-        min_len = max(1, round(settings["min_clip_len"] * fps))
+        # At least two frames, because the embedding model rejects one-frame clips.
+        min_len = max(2, round(settings["min_clip_len"] * fps))
         max_len = max(1, round(settings["max_clip_len"] * fps))
         detector = ContentDetector(
             threshold=settings["scene_threshold"], min_scene_len=min_len

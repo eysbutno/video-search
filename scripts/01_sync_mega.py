@@ -8,18 +8,20 @@ Usage: python scripts/01_sync_mega.py /Videos/clip.mp4
 
 import argparse
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _load_config() -> dict[str, str]:
+def _load_config() -> dict[str, Any]:
     with open(ROOT / "config.yaml", encoding="utf-8") as f:
-        return yaml.safe_load(f)["script"]["download"]
+        return yaml.safe_load(f)["script"]
 
 
 def _run_mega(client: str, *args: str) -> subprocess.CompletedProcess[str]:
@@ -47,26 +49,52 @@ def _require_login(client: str) -> None:
         )
 
 
-def download(path: str) -> Path:
-    """Download one file, given its remote MEGA path, and return its local path.
+def list_videos(folder: str) -> dict[str, str]:
+    """Return {handle: remote path} for every video in a MEGA folder and its subfolders.
 
-    Skips the download if a file with the same name is already in the raw directory.
-    Raises RuntimeError if not signed in to MEGA or if the download fails.
+    Videos are the files with an extension in script.ingest.video_extensions.
     """
     config = _load_config()
-    client = os.path.expandvars(config["mega_client"])
-    raw_dir = ROOT / config["raw_dir"]
+    client = os.path.expandvars(config["download"]["mega_client"])
+    extensions = {f".{e.lower()}" for e in config["ingest"]["video_extensions"]}
 
     _require_login(client)
+    folder = "/" + folder.strip("/")
+    result = _run_mega(client, "find", folder, "--type=f", "--show-handles")
+    if result.returncode != 0:
+        raise RuntimeError(f"Could not list {folder} on MEGA: {result.stdout.strip()}")
+
+    files = re.findall(r"^(/.+) <(H:[\w-]+)>$", result.stdout, re.MULTILINE)
+    return {
+        handle: path
+        for path, handle in files
+        if PurePosixPath(path).suffix.lower() in extensions
+    }
+
+
+def download(path: str, handle: str | None = None) -> Path:
+    """Download one file, given its remote MEGA path, and return its local path.
+
+    With a handle (from list_videos), the file is fetched by it and stored in its own
+    folder, <raw_dir>/<handle>/, so files that share a name don't clash. Skips the
+    download if the file is already there. Raises RuntimeError if not signed in to MEGA
+    or if the download fails.
+    """
+    config = _load_config()["download"]
+    client = os.path.expandvars(config["mega_client"])
+    raw_dir = ROOT / config["raw_dir"]
+    if handle is not None:
+        raw_dir /= handle.removeprefix("H:")
 
     target = raw_dir / PurePosixPath(path).name
     if target.is_file():
         return target
 
+    _require_login(client)
     raw_dir.mkdir(parents=True, exist_ok=True)
     # Download to a temp dir first so an interrupted transfer never looks complete.
     with tempfile.TemporaryDirectory(dir=raw_dir, prefix=".partial-") as tmp:
-        result = _run_mega(client, "get", path, tmp)
+        result = _run_mega(client, "get", handle or path, tmp)
         if result.returncode != 0:
             raise RuntimeError(f"MEGA download failed for {path}: {result.stdout.strip()}")
 
