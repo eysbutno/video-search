@@ -34,6 +34,13 @@ script:
     prepare_workers: 2    # clips + Whisper
     embed_workers: 1      # Qwen embedder
 
+# fuzzy captions: text descriptions of a file or folder, blended into its clip and video embeddings
+captions:
+  # Total share of the captions; the media keeps the rest. No caption = media only, a file or a
+  # folder caption alone = all of it, both = half each. Run `python scripts/caption.py reindex`
+  # after changing this.
+  fuzzy_weight: 0.2       # 0 = ignore captions, 1 = only the captions
+
 # where the SQLite database lives
 db:
   path: data/media.db  # relative to the repo root

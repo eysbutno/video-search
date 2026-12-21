@@ -74,3 +74,7 @@ def recall_k(qry: str, k: int, thresh: float) -> list[tuple[int, float]]:
 def recall_k_image(image: str | Path | BinaryIO, k: int, thresh: float) -> list[tuple[int, float]]:
     """Like recall_k, but the query is an image: a path, or an open binary file (e.g. an upload)."""
     return _search(embed.embed_image(image), k, thresh)
+
+def search_by_tag(conn: sqlite3.Connection, tags: list[str], k: int) -> list[int]:
+    """Return at most k media with the listed tags"""
+    return sorted(db.files_with_tags(conn, tags))[:k]
