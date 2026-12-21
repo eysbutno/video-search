@@ -1,11 +1,13 @@
-"""Run the pipeline on a MEGA folder or one local video and store the results.
+"""Run the pipeline on a MEGA folder or one local file and store the results.
 
 Each MEGA video is downloaded (step 01), cut into clips and transcribed (02) and embedded
 (03), then its clips and the whole video are added to the database. Several videos are
 processed at once: script.ingest in config.yaml sets how many processes run steps 02 and
 03, each with its own copy of the model.
 
-With --file, one video already on disk goes through steps 02 and 03 only. It is read in
+Photos take the same route, but are only shrunk and embedded, and get a single segment.
+
+With --file, one video or photo already on disk goes through steps 02 and 03 only. It is read in
 place, not copied, and needs no MEGA sign-in.
 
 Safe to stop and rerun: finished videos are skipped and failed ones are retried last.
@@ -83,8 +85,12 @@ def _embed(clip_dir: Path) -> list[db.Segment]:
 
 
 def _load_segments(clip_dir: Path, embeddings: Path) -> list[db.Segment]:
-    """Read the output of steps 02 and 03 as one segment per clip plus the whole video."""
-    clips = json.loads((clip_dir / "clips.json").read_text(encoding="utf-8"))["clips"]
+    """Read the output of steps 02 and 03 as one segment per clip plus the whole video.
+
+    A photo gives just one segment.
+    """
+    manifest = json.loads((clip_dir / "clips.json").read_text(encoding="utf-8"))
+    clips, is_image = manifest["clips"], manifest.get("is_image", False)
     speech = json.loads((clip_dir / "transcript.json").read_text(encoding="utf-8"))
 
     def text_between(start: float, end: float) -> str:
@@ -101,16 +107,20 @@ def _load_segments(clip_dir: Path, embeddings: Path) -> list[db.Segment]:
             "start": clip["start"],
             "end": clip["end"],
             "is_video": False,
+            "is_image": is_image,
             "transcript": text_between(clip["start"], clip["end"]),
             "vec": vec,
         }
         for clip, vec in zip(clips, clip_vecs, strict=True)
     ]
+    if is_image:
+        return segments
     segments.append(
         {
             "start": 0.0,
             "end": clips[-1]["end"],
             "is_video": True,
+            "is_image": False,
             "transcript": " ".join(s["text"] for s in speech).strip(),
             "vec": video_vec,
         }
@@ -196,21 +206,21 @@ def _process(
 
 
 def ingest(folder: str, limit: int | None = None) -> int:
-    """Ingest up to limit unfinished videos from a MEGA folder; return how many failed."""
+    """Ingest up to limit unfinished files from a MEGA folder; return how many failed."""
     config = _load_config()
     settings = config["script"]["ingest"]
 
-    videos = importlib.import_module("01_sync_mega").list_videos(folder)
+    media = importlib.import_module("01_sync_mega").list_media(folder)
     conn = db.connect()
     try:
-        db.add_files(conn, videos)
+        db.add_files(conn, media)
         statuses = db.file_statuses(conn)
-        unfinished = [h for h in videos if statuses[h] != "done"]
-        # Failed videos go last, so they can't use up the limit on every run.
+        unfinished = [h for h in media if statuses[h] != "done"]
+        # Failed files go last, so they can't use up the limit on every run.
         unfinished.sort(key=lambda h: statuses[h] == "failed")
-        todo = {h: videos[h] for h in unfinished[:limit]}
+        todo = {h: media[h] for h in unfinished[:limit]}
         print(
-            f"{len(videos)} videos in {folder}: {len(videos) - len(unfinished)} already "
+            f"{len(media)} files in {folder}: {len(media) - len(unfinished)} already "
             f"done, processing {len(todo)}"
         )
         if not todo:
@@ -229,14 +239,14 @@ def ingest(folder: str, limit: int | None = None) -> int:
 
 
 def ingest_file(path: str | Path) -> bool:
-    """Run one local video through steps 02 and 03 and store it; return whether it worked.
+    """Run one local video or photo through steps 02 and 03 and store it; return whether it worked.
 
-    Local videos have no MEGA handle, so they are registered as "local:<sha256>". A file
+    Local files have no MEGA handle, so they are registered as "local:<sha256>". A file
     that was moved or renamed is therefore still recognized as done.
     """
     source = Path(path).resolve()
     if not source.is_file():
-        raise FileNotFoundError(f"No such video: {source}")
+        raise FileNotFoundError(f"No such file: {source}")
     model = _load_config()["models"]["embed_model"]
 
     sha256 = _hash_file(source)
@@ -250,7 +260,7 @@ def ingest_file(path: str | Path) -> bool:
 
         stage = "prepare"
         try:
-            print(f"{source}: preparing clips and transcript", flush=True)
+            print(f"{source}: preparing", flush=True)
             clip_dir = _prepare(source)
             stage = "embed"
             print(f"{source}: embedding", flush=True)
@@ -262,7 +272,7 @@ def ingest_file(path: str | Path) -> bool:
             return False
 
         db.save_video(conn, handle, sha256, model, segments)
-        print(f"{source}: done, {len(segments) - 1} clips in {clip_dir}")
+        print(f"{source}: done, {len(segments)} segments from {clip_dir}")
         return True
     finally:
         conn.close()
@@ -278,16 +288,16 @@ def _positive(value: str) -> int:
 if __name__ == "__main__":
     sys.stdout.reconfigure(errors="replace")  # video names may not fit the console encoding
     parser = argparse.ArgumentParser(
-        description="Ingest every video in a MEGA folder, or one local video."
+        description="Ingest every video and photo in a MEGA folder, or one local file."
     )
     parser.add_argument(
         "folder",
         nargs="?",
         help="remote MEGA folder, e.g. /Videos (default: script.ingest.mega_folder)",
     )
-    parser.add_argument("--file", type=Path, help="ingest this local video instead of a MEGA folder")
+    parser.add_argument("--file", type=Path, help="ingest this local file instead of a MEGA folder")
     parser.add_argument(
-        "--limit", type=_positive, help="process at most this many videos from the MEGA folder"
+        "--limit", type=_positive, help="process at most this many files from the MEGA folder"
     )
     args = parser.parse_args()
     if args.file is not None:

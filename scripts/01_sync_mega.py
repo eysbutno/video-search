@@ -1,4 +1,4 @@
-"""Step 01: download videos from MEGA into the raw data directory.
+"""Step 01: download videos and photos from MEGA into the raw data directory.
 
 Requires MEGAcmd (https://mega.io/cmd). Sign in once with `mega-login`; MEGAcmd
 keeps the session, so no credentials are handled here.
@@ -49,14 +49,18 @@ def _require_login(client: str) -> None:
         )
 
 
-def list_videos(folder: str) -> dict[str, str]:
-    """Return {handle: remote path} for every video in a MEGA folder and its subfolders.
+def list_media(folder: str) -> dict[str, str]:
+    """Return {handle: remote path} for every video and photo in a MEGA folder, subfolders included.
 
-    Videos are the files with an extension in script.ingest.video_extensions.
+    These are the files with an extension in script.ingest.video_extensions or
+    image_extensions.
     """
     config = _load_config()
     client = os.path.expandvars(config["download"]["mega_client"])
-    extensions = {f".{e.lower()}" for e in config["ingest"]["video_extensions"]}
+    ingest = config["ingest"]
+    extensions = {
+        f".{e.lower()}" for e in ingest["video_extensions"] + ingest["image_extensions"]
+    }
 
     _require_login(client)
     folder = "/" + folder.strip("/")
@@ -75,7 +79,7 @@ def list_videos(folder: str) -> dict[str, str]:
 def download(path: str, handle: str | None = None) -> Path:
     """Download one file, given its remote MEGA path, and return its local path.
 
-    With a handle (from list_videos), the file is fetched by it and stored in its own
+    With a handle (from list_media), the file is fetched by it and stored in its own
     folder, <raw_dir>/<handle>/, so files that share a name don't clash. Skips the
     download if the file is already there. Raises RuntimeError if not signed in to MEGA
     or if the download fails.

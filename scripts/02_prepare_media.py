@@ -6,6 +6,9 @@ video:
   clips.json       the start and end time of each clip
   transcript.json  the Whisper transcript, as a list of {start, end, text} segments
 
+A photo gets the same files: one reduced copy, 0000.jpg, listed as a clip from 0 to 0 with
+"is_image": true in clips.json, and an empty transcript.
+
 Usage: python scripts/02_prepare_media.py clip.mp4
 """
 
@@ -27,6 +30,7 @@ from scenedetect import ContentDetector, detect
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # so vsearch imports when run as a script
 
+from vsearch.images import is_image, load_image  # noqa: E402
 from vsearch.transcribe import transcribe  # noqa: E402
 
 
@@ -160,10 +164,25 @@ def _write_transcript(out_dir: Path, source: Path) -> None:
         json.dump(segments, f, indent=2, ensure_ascii=False)
 
 
+def _prepare_image(source: Path, out_dir: Path) -> None:
+    """Write a reduced copy of a photo with the same two JSON files a video gets."""
+    load_image(source).save(out_dir / "0000.jpg", quality=95)
+    manifest = {
+        "source": source.name,
+        "is_image": True,
+        "clips": [{"file": "0000.jpg", "start": 0.0, "end": 0.0}],
+    }
+    with open(out_dir / "clips.json", "w", encoding="utf-8") as f:
+        json.dump(manifest, f, indent=2, ensure_ascii=False)
+    (out_dir / "transcript.json").write_text("[]", encoding="utf-8")
+
+
 def prepare(path: str | Path) -> Path:
     """Split one raw video into proxy clips, transcribe it, and return their directory.
 
-    path is relative to the raw directory, or absolute. Skips videos whose clip
+    A photo is only shrunk.
+
+    path is relative to the raw directory, or absolute. Skips files whose clip
     directory already exists.
     """
     config = _load_config()
@@ -172,7 +191,7 @@ def prepare(path: str | Path) -> Path:
     source = ROOT / config["download"]["raw_dir"] / path
     proxy_dir = ROOT / settings["proxy_dir"]
     if not source.is_file():
-        raise FileNotFoundError(f"No such video: {source}")
+        raise FileNotFoundError(f"No such file: {source}")
 
     target = proxy_dir / _hash_file(source)
     if target.is_dir():
@@ -181,6 +200,13 @@ def prepare(path: str | Path) -> Path:
     proxy_dir.mkdir(parents=True, exist_ok=True)
     # Build in a temp dir and rename, so an interrupted run never looks complete.
     with tempfile.TemporaryDirectory(dir=proxy_dir, prefix=".partial-") as tmp:
+        clips = Path(tmp) / "clips"
+        clips.mkdir()
+        if is_image(source):
+            _prepare_image(source, clips)
+            clips.rename(target)
+            return target
+
         proxy = Path(tmp) / "proxy.mkv"
         frame_count = _write_proxy(
             source, proxy, fps, settings["max_res"], settings.get("hwaccel")
@@ -197,8 +223,6 @@ def prepare(path: str | Path) -> Path:
         ends = starts[1:] + [frame_count]
         scene_lengths = [end - start for start, end in zip(starts, ends)]
 
-        clips = Path(tmp) / "clips"
-        clips.mkdir()
         lengths = _clip_lengths(scene_lengths, min_len, max_len)
         _write_clips(proxy, clips, lengths, fps)
         _write_manifest(clips, source, lengths, fps)

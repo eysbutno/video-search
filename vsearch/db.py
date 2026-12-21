@@ -1,9 +1,10 @@
-"""SQLite storage for videos, their segments, and the segment embeddings.
+"""SQLite storage for videos and photos, their segments, and the segment embeddings.
 
 Tables:
-  files       one row per video on MEGA, with how far ingestion got
+  files       one row per video or photo on MEGA, with how far ingestion got
   segments    time ranges of a video: one row per clip, plus one for the whole video
-              (is_video = 1), which runs from 0 to the video's length
+              (is_video = 1), which runs from 0 to the video's length.
+              A photo has a single row (is_image = 1) from 0 to 0
   embeddings  one vector per segment and model, as raw float32 bytes; read one with
               np.frombuffer(vec, dtype=np.float32)
 """
@@ -38,7 +39,8 @@ CREATE TABLE IF NOT EXISTS segments (
     transcript  TEXT,
     tags        TEXT,                     -- JSON string, e.g. '["dog","beach"]'
     model       TEXT,
-    deleted     INTEGER NOT NULL DEFAULT 0
+    deleted     INTEGER NOT NULL DEFAULT 0,
+    is_image    INTEGER NOT NULL DEFAULT 0  -- 1 = a photo, so the times mean nothing
 );
 CREATE INDEX IF NOT EXISTS segments_by_file ON segments(mega_handle);
 
@@ -55,7 +57,8 @@ CREATE TABLE IF NOT EXISTS embeddings (
 class Segment(TypedDict):
     start: float  # seconds from the start of the video
     end: float
-    is_video: bool  # True for the whole video, False for a clip
+    is_video: bool  # True for the whole video, False for a clip or a photo
+    is_image: bool  # True for a photo
     transcript: str
     vec: np.ndarray  # L2-normalized
 
@@ -73,6 +76,9 @@ def connect(path: str | Path | None = None) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")  # lets the web UI read during an ingest
     conn.executescript(SCHEMA)
+    # Databases made before photos were supported don't have this column yet.
+    if "is_image" not in {row[1] for row in conn.execute("PRAGMA table_info(segments)")}:
+        conn.execute("ALTER TABLE segments ADD COLUMN is_image INTEGER NOT NULL DEFAULT 0")
     return conn
 
 
@@ -115,9 +121,10 @@ def save_video(
         conn.execute("DELETE FROM segments WHERE mega_handle = ?", (handle,))
         for s in segments:
             row = conn.execute(
-                "INSERT INTO segments (mega_handle, start_s, end_s, is_video, sha256, transcript) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (handle, s["start"], s["end"], int(s["is_video"]), sha256, s["transcript"]),
+                "INSERT INTO segments (mega_handle, start_s, end_s, is_video, is_image, sha256, "
+                "transcript) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (handle, s["start"], s["end"], int(s["is_video"]), int(s["is_image"]), sha256,
+                 s["transcript"]),
             )
             vec = np.asarray(s["vec"], dtype=np.float32)
             conn.execute(

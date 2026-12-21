@@ -1,8 +1,11 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import BinaryIO
 from sentence_transformers import SentenceTransformer
 import numpy as np
 import yaml
+
+from vsearch.images import load_image
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -23,6 +26,9 @@ def embed_video(path: str | Path) -> np.ndarray:
 
 def embed_video_with_sub(path: str | Path, sub: str) -> np.ndarray:
     return _normalize(get_model().encode({"video": str(path), "text": sub}))
+
+def embed_image(image: str | Path | BinaryIO) -> np.ndarray:
+    return _normalize(get_model().encode({"image": load_image(image)}))
 
 def embed_text(text: str) -> np.ndarray:
     return _normalize(get_model().encode(text))

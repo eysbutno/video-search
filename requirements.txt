@@ -22,6 +22,10 @@ openai-whisper
 opencv-python
 scenedetect
 
+# Photos
+pillow
+pillow-heif  # HEIC/HEIF support
+
 # Index + API
 faiss-cpu
 fastapi

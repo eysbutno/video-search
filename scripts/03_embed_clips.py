@@ -6,6 +6,8 @@ Writes embeddings.npz next to the clips. All vectors are L2-normalized:
   video       a "fuzzy" whole-video vector: the mean of the clips blended with the
               transcript, weighted by script.embed.transcript_weight in config.yaml
 
+A photo has one row in clips, and video is the same vector.
+
 Usage: python scripts/03_embed_clips.py <video hash>
 """
 
@@ -21,7 +23,12 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # so vsearch imports when run as a script
 
-from vsearch.embed import embed_text, embed_video, embed_video_with_sub  # noqa: E402
+from vsearch.embed import (  # noqa: E402
+    embed_image,
+    embed_text,
+    embed_video,
+    embed_video_with_sub,
+)
 
 
 def _load_config() -> dict[str, Any]:
@@ -44,9 +51,13 @@ def _join_text(segments: list[dict[str, Any]]) -> str:
 
 def _embed_parts(clip_dir: Path) -> dict[str, np.ndarray]:
     """Embed every clip with the speech overlapping it, then the full transcript."""
+    manifest = _load_json(clip_dir / "clips.json")
+    if manifest.get("is_image"):
+        return {"clips": np.stack([embed_image(clip_dir / manifest["clips"][0]["file"])])}
+
     segments = _load_json(clip_dir / "transcript.json")
     rows = []
-    for clip in _load_json(clip_dir / "clips.json")["clips"]:
+    for clip in manifest["clips"]:
         speech = _join_text(
             [s for s in segments if s["start"] < clip["end"] and s["end"] > clip["start"]]
         )

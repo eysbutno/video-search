@@ -12,6 +12,7 @@ script:
     max_clip_len: 30      # claude says 30-60s @ 1fps is probably fine 
     min_clip_len: 2       # probably not useful 99% of the time
     max_res: 512          # claude says it's probably fine, seems to track (512p, not 512 pixels total)
+    image_max_res: 1024   # same idea as max_res, but for photos (ingested ones and image queries)
     fps: 1                # doubt I need more than that?
     scene_threshold: 27   # PySceneDetect ContentDetector; lower = more cuts
     hwaccel: cuda         # ffmpeg -hwaccel for decoding the raw video (NVDEC); null = CPU
@@ -26,10 +27,12 @@ script:
     mega_folder: null     # folder to ingest if none is given, e.g. /Videos (includes subfolders)
     video_extensions: [mp4, mov, m4v, mkv, avi, webm, wmv, flv, mpeg, mpg, ts] # note: haven't tested if Qwen accepts more than mp4/mov?
 
+    image_extensions: [jpg, jpeg, png, webp, bmp, heic, heif]  # photos to ingest; Pillow must be able to open them
+
     # Videos to process at once. Each worker loads its own copy of the model, so lower
     # these if you run out of VRAM.
     prepare_workers: 2    # clips + Whisper
-    embed_workers: 2      # Qwen embedder
+    embed_workers: 1      # Qwen embedder, only 1 b/c otherwise VRAM is limiter (5070 ti)
 
 # where the SQLite database lives
 db:

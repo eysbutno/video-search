@@ -1,6 +1,7 @@
 from vsearch import db
 from vsearch import embed
 from pathlib import Path
+from typing import BinaryIO
 import numpy as np
 import yaml
 import faiss
@@ -56,11 +57,20 @@ def _get_index() -> faiss.Index | None:
     return _cache[0]
 
 
-def recall_k(qry: str, k: int, thresh: float) -> list[tuple[int, float]]:
-    """Return up to k (segment id, cosine similarity) pairs scoring at least thresh, best first."""
+def _search(qry_vec: np.ndarray, k: int, thresh: float) -> list[tuple[int, float]]:
     index = _get_index()
     if index is None or index.ntotal == 0:
         return []
-    qry_vec = np.ascontiguousarray(embed.embed_text(qry), dtype=np.float32).reshape(1, -1)
+    qry_vec = np.ascontiguousarray(qry_vec, dtype=np.float32).reshape(1, -1)
     scores, ids = index.search(qry_vec, k)
     return [(int(i), float(s)) for i, s in zip(ids[0], scores[0]) if i != -1 and s >= thresh]
+
+
+def recall_k(qry: str, k: int, thresh: float) -> list[tuple[int, float]]:
+    """Return up to k (segment id, cosine similarity) pairs scoring at least thresh, best first."""
+    return _search(embed.embed_text(qry), k, thresh)
+
+
+def recall_k_image(image: str | Path | BinaryIO, k: int, thresh: float) -> list[tuple[int, float]]:
+    """Like recall_k, but the query is an image: a path, or an open binary file (e.g. an upload)."""
+    return _search(embed.embed_image(image), k, thresh)
