@@ -32,7 +32,7 @@ script:
     # Videos to process at once. Each worker loads its own copy of the model, so lower
     # these if you run out of VRAM.
     prepare_workers: 2    # clips + Whisper
-    embed_workers: 1      # Qwen embedder, only 1 b/c otherwise VRAM is limiter (5070 ti)
+    embed_workers: 1      # Qwen embedder
 
 # where the SQLite database lives
 db:
