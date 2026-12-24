@@ -31,7 +31,7 @@ script:
 
     # Videos to process at once. Each worker loads its own copy of the model, so lower
     # these if you run out of VRAM.
-    prepare_workers: 2    # clips + Whisper
+    prepare_workers: 1    # clips + Whisper
     embed_workers: 1      # Qwen embedder
 
     # How often (seconds) to print the status line when output isn't a terminal (e.g. piped
