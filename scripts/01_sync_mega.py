@@ -77,14 +77,13 @@ def list_media(folder: str) -> dict[str, str]:
 
 
 # One line of `ls -l`: FLAGS VERS SIZE DATE NAME, where DATE is ISO (as requested below) or,
-# if this MEGAcmd ignores --time-format, the default "04Feb2021 17:25:52". The handle that
-# --show-handles adds is taken out of the line first.
+# if this MEGAcmd ignores --time-format, the default "04Feb2021 17:25:52". --show-handles
+# adds the handle before NAME, as a bare H:xxx (unlike `find`, which puts <H:xxx> after it).
 _LS_LINE = re.compile(
     r"^(?P<flags>\S{4})\s+(?P<vers>\S+)\s+(?P<size>\S+)\s+"
     r"(?P<date>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\S*|\d{1,2}[A-Za-z]{3}\d{4} \d\d:\d\d:\d\d)\s+"
-    r"(?P<name>.+?)\s*$"
+    r"(?:<?(?P<handle>H:[\w-]+)>?\s+)?(?P<name>.+?)\s*$"
 )
-_HANDLE = re.compile(r"\s*<(H:[\w-]+)>")
 
 
 def list_folder(folder: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -106,15 +105,14 @@ def list_folder(folder: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]
     lines = [line for line in result.stdout.splitlines()
              if line.strip() and not line.lstrip().startswith("FLAGS")]
     for line in lines:
-        handle_match = _HANDLE.search(line)
-        match = _LS_LINE.match(_HANDLE.sub("", line))
+        match = _LS_LINE.match(line)
         if not match:
             continue
         name = match["name"]
         entry = {
             "name": name,
             "path": f"{folder.rstrip('/')}/{name}",
-            "handle": handle_match[1] if handle_match else None,
+            "handle": match["handle"],
         }
         if match["flags"].startswith("d"):
             folders.append(entry)
