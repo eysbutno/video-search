@@ -62,3 +62,14 @@ models:
     min_word_prob: 0.80              # its words' mean probability is below this (real speech ~0.93+, made-up text <=0.69 in tests)
     embed_model: Qwen/Qwen3-VL-Embedding-2B
 
+# settings for the web UI (uvicorn vsearch.api.main:app)
+app:
+  static_dir: app          # the front end, relative to the repo root
+  thumb_dir: data/thumbs   # cached thumbnails (and HEIC photos converted for the browser)
+  thumb_size: 480          # longer side of a thumbnail, in pixels
+  feed_page: 30            # tiles per page on the randomized home feed
+  # starting values for the settings panel; each browser keeps its own changes
+  defaults:
+    k: 100                 # nearest segments to fetch from FAISS
+    threshold: 0.2         # minimum cosine similarity to show
+    max_per_video: 3       # most clips shown from any one video
