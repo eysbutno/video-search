@@ -3,9 +3,10 @@
 from pathlib import Path
 from typing import Any, BinaryIO
 
-import yaml
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
+
+from vsearch.config import load_config
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -13,8 +14,7 @@ register_heif_opener()  # lets Pillow open HEIC/HEIF, the iPhone default
 
 
 def _load_config() -> dict[str, Any]:
-    with open(ROOT / "config.yaml", encoding="utf-8") as f:
-        return yaml.safe_load(f)["script"]
+    return load_config()["script"]
 
 
 def is_image(path: str | Path) -> bool:

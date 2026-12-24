@@ -3,7 +3,9 @@
 // No build step: plain ES modules served by FastAPI from app/.
 
 import { metaEditor } from './meta.js'
+import { holdToFastForward } from './player.js'
 import { openSwipe, pauseSwipe, swipeOpen } from './swipe.js'
+import { lazyThumb } from './thumbs.js'
 import {
   $,
   $$,
@@ -107,7 +109,7 @@ function kindLabel(item) {
 }
 
 function tile(item, index) {
-  const img = h('img', { alt: '', loading: 'lazy', decoding: 'async', draggable: 'false' })
+  const img = h('img', { alt: '', decoding: 'async', draggable: 'false' })
   const notIndexed = item.remote && item.status !== 'done'
   const el = h(
     'button',
@@ -139,7 +141,7 @@ function tile(item, index) {
   )
   img.addEventListener('load', () => img.classList.add('loaded'))
   img.addEventListener('error', () => el.classList.add('broken'))
-  img.src = item.thumb_url
+  lazyThumb(img, item.thumb_url)
 
   // hover preview: play the clip muted, like the explore page does (only if it's on disk)
   if (item.kind !== 'image' && item.playable && isLocal(item)) {
@@ -352,12 +354,19 @@ async function loadFeed() {
   return home.items.length > before
 }
 
+// folders already opened, so going back to one shows it at once: path -> {res, text, rendered, scroll}
+const megaCache = new Map()
+const MEGA_CACHE_MAX = 50
+
 function beginView(mode) {
+  const leaving = state.mode === 'mega' && megaCache.get(state.mega.path)
+  if (leaving) Object.assign(leaving, { rendered: state.rendered, scroll: window.scrollY })
   state.token++
   closeDrawer()
   state.mode = mode
   state.error = null
   resetGrid()
+  grid.classList.remove('instant')
   setActiveNav(navFor(mode))
   window.scrollTo({ top: 0 })
   return state.token
@@ -425,26 +434,59 @@ async function runSearch(kind, value, { push = true } = {}) {
 
 async function openMega(path = '/', { push = true } = {}) {
   const token = beginView('mega')
-  state.items = []
-  state.loading = true
-  state.mega = { path, parent: null, folders: [], other: 0 }
-  renderHead()
-  renderStatus()
-  if (push) history.pushState({}, '', `/?mega=${encodeURIComponent(path)}`)
-  try {
-    const res = await api(`/api/mega/ls?path=${encodeURIComponent(path)}`)
-    if (token !== state.token) return
+  const show = (res, count) => {
     state.mega = { path: res.path, parent: res.parent, folders: res.folders, other: res.other_files }
     state.items = res.items
+    state.loading = false
+    renderHead()
+    renderFolders()
+    renderMore(count)
+    renderStatus()
+  }
+
+  const cached = megaCache.get(path)
+  if (push) history.pushState({}, '', `/?mega=${encodeURIComponent(path)}`)
+  if (cached) {
+    grid.classList.add('instant')
+    show(cached.res, push ? PAGE : Math.max(PAGE, cached.rendered))
+    if (!push) window.scrollTo({ top: cached.scroll }) // back or forward: where you left off
+  } else {
+    state.items = []
+    state.loading = true
+    state.mega = { path, parent: null, folders: [], other: 0 }
+    renderHead()
+    renderStatus()
+  }
+
+  // a cached folder is listed again too, in case it changed
+  try {
+    const res = await api(`/api/mega/ls?path=${encodeURIComponent(path)}`)
+    const text = JSON.stringify(res)
+    if (cached?.text === text) return
+    const current = token === state.token
+    // the viewer and swipe view go by position, so don't change the list under them
+    if (cached && current && document.querySelector('dialog[open]')) return
+    megaCache.delete(res.path) // so the newest is last
+    megaCache.set(res.path, { res, text, rendered: 0, scroll: 0 })
+    if (megaCache.size > MEGA_CACHE_MAX) megaCache.delete(megaCache.keys().next().value)
+    if (!current) return
+    const { rendered } = state
+    const top = window.scrollY
+    resetGrid()
+    show(res, Math.max(PAGE, rendered))
+    if (cached) window.scrollTo({ top })
   } catch (e) {
     if (token !== state.token) return
+    if (cached) {
+      toast(`couldn't refresh this folder: ${e.message}`)
+      return
+    }
     state.error = e.message
+    state.loading = false
+    renderHead()
+    renderFolders()
+    renderStatus()
   }
-  state.loading = false
-  renderHead()
-  renderFolders()
-  renderMore()
-  renderStatus()
 }
 
 function searchText(q) {
@@ -638,7 +680,8 @@ function showViewerMedia(item, box, onDownload) {
     return () => {}
   }
   const video = h('video', { controls: true, playsinline: true, autoplay: true, poster: item.thumb_url })
-  const setLoop = loopClip(video, item)
+  // scrubbing out of the clip stops looping it, instead of jumping back
+  const setLoop = loopClip(video, item, () => $('#viewer-loop')?.click())
   video.addEventListener('error', () => {
     if (!isLocal(item)) {
       // MEGAcmd couldn't stream it, or the browser can't play it; don't fetch a big file unasked
@@ -731,6 +774,7 @@ function renderViewerInfo(item, setLoop) {
           'button',
           {
             class: 'sketch-btn',
+            id: 'viewer-loop',
             type: 'button',
             onclick: (e) => {
               looping = !looping
@@ -803,6 +847,7 @@ async function stepViewer(delta) {
   renderViewer()
 }
 
+holdToFastForward($('#viewer-media'), 96) // not on the browser's own controls
 $('#viewer-prev').addEventListener('click', () => stepViewer(-1))
 $('#viewer-next').addEventListener('click', () => stepViewer(1))
 viewer.addEventListener('click', (e) => {
@@ -1089,6 +1134,7 @@ function route({ push = false } = {}) {
   else if (params.has('image') && state.imageBlob) runSearch('image', state.imageBlob, { push })
   else goHome({ push })
 }
+history.scrollRestoration = 'manual' // openMega does it; the browser would jump to the top after
 window.addEventListener('popstate', () => route())
 
 ;(async () => {

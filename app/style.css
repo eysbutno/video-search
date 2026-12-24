@@ -522,6 +522,10 @@ main {
   width: 100%;
   animation: rise 380ms ease both;
 }
+/* a folder that was already open: no entrance */
+.grid.instant .tile {
+  animation: none;
+}
 @keyframes rise {
   from {
     opacity: 0;
@@ -1712,17 +1716,76 @@ input[type='range']::-moz-range-thumb {
   height: 46px;
   background: rgb(255 255 255 / 0.12);
 }
-.slide-progress {
+/* a thin line, with a taller area around it to grab */
+.scrub {
   position: absolute;
   inset: auto 0 0 0;
-  height: 2px;
-  background: rgb(255 255 255 / 0.2);
+  height: calc(1.5rem + env(safe-area-inset-bottom));
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
 }
-.slide-progress span {
-  display: block;
-  height: 100%;
+.scrub[hidden] {
+  display: none;
+}
+.scrub-line {
+  position: absolute;
+  inset: auto 0 env(safe-area-inset-bottom) 0;
+  height: 3px;
+  background: rgb(255 255 255 / 0.2);
+  transition: height 120ms;
+}
+.scrub:is(:hover, :focus-visible, .dragging) .scrub-line {
+  height: 8px;
+}
+.scrub-line span {
+  position: absolute;
+  inset: 0 auto 0 0;
   width: 0;
+}
+.scrub-buffered {
+  background: rgb(255 255 255 / 0.3);
+}
+.scrub-played {
   background: #fff;
+}
+.scrub-time {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 0.25rem);
+  transform: translateX(-50%);
+  padding: 0.2rem 0.8rem;
+  font-family: var(--hand);
+  font-size: 1.1rem;
+  white-space: nowrap;
+  background: rgb(0 0 0 / 0.7);
+  border-radius: var(--sketch-radius);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms;
+}
+.scrub:is(:hover, :focus-visible, .dragging) .scrub-time {
+  opacity: 1;
+}
+
+/* shown while a video is held to fast-forward it */
+.speed-badge {
+  position: absolute;
+  top: 4rem;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0.2rem 0.9rem;
+  font-family: var(--hand);
+  font-size: 1.1rem;
+  color: #fff;
+  background: rgb(0 0 0 / 0.6);
+  border-radius: var(--sketch-radius);
+  pointer-events: none;
+}
+.slide-media,
+.viewer-media video {
+  user-select: none;
+  -webkit-touch-callout: none;
 }
 
 @media (max-width: 1263px) {

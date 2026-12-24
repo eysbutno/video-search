@@ -19,9 +19,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
 
-import yaml
 
 from vsearch.api.scripts import load
+from vsearch.config import load_config
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -31,8 +31,7 @@ PASS_ON = ("Content-Length", "Content-Range", "Accept-Ranges")
 
 
 def _config() -> dict[str, Any]:
-    with open(ROOT / "config.yaml", encoding="utf-8") as f:
-        return yaml.safe_load(f)["app"]["stream"]
+    return load_config()["app"]["stream"]
 
 
 def enabled() -> bool:

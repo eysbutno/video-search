@@ -5,7 +5,8 @@ import threading
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-import yaml
+from vsearch.config import load_config
+
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -15,8 +16,7 @@ BROWSER_IMAGE = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
 
 
 def _load_config() -> dict[str, Any]:
-    with open(ROOT / "config.yaml", encoding="utf-8") as f:
-        return yaml.safe_load(f)
+    return load_config()
 
 
 def raw_path(handle: str, mega_path: str) -> Path | None:

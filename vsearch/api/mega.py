@@ -10,10 +10,10 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-import yaml
 
 from vsearch.api import media
 from vsearch.api.scripts import load
+from vsearch.config import load_config
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -22,8 +22,7 @@ MAX_DOWNLOADS = 2  # at once; more wait their turn
 
 
 def _load_config() -> dict[str, Any]:
-    with open(ROOT / "config.yaml", encoding="utf-8") as f:
-        return yaml.safe_load(f)
+    return load_config()
 
 
 def check_handle(handle: str) -> str:

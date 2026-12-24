@@ -37,7 +37,6 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlencode
 
-import yaml
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response, StreamingResponse
@@ -48,6 +47,7 @@ from starlette.types import Receive, Scope, Send
 from vsearch import db
 from vsearch.api import importer, media, mega, stream
 from vsearch.api.scripts import load
+from vsearch.config import load_config
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 MAX_UPLOAD = 50 * 1024 * 1024
@@ -67,8 +67,7 @@ _model_lock = threading.Lock()
 
 
 def _load_config() -> dict[str, Any]:
-    with open(ROOT / "config.yaml", encoding="utf-8") as f:
-        return yaml.safe_load(f)
+    return load_config()
 
 
 @contextmanager

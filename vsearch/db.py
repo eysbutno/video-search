@@ -22,7 +22,8 @@ from collections.abc import Iterable, Iterator
 from typing import Any, TypedDict
 
 import numpy as np
-import yaml
+
+from vsearch.config import load_config
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -91,8 +92,7 @@ class Segment(TypedDict):
 
 
 def _load_config() -> dict[str, Any]:
-    with open(ROOT / "config.yaml", encoding="utf-8") as f:
-        return yaml.safe_load(f)
+    return load_config()
 
 
 def connect(path: str | Path | None = None) -> sqlite3.Connection:

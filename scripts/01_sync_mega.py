@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 import uuid
 from collections.abc import Iterator
@@ -18,14 +19,16 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))  # so vsearch imports when run as a script
+
+from vsearch import megapipe  # noqa: E402
+from vsearch.config import load_config  # noqa: E402
 
 
 def _load_config() -> dict[str, Any]:
-    with open(ROOT / "config.yaml", encoding="utf-8") as f:
-        return yaml.safe_load(f)["script"]
+    return load_config()["script"]
 
 
 def _run_mega(client: str, *args: str) -> subprocess.CompletedProcess[str]:
@@ -42,6 +45,15 @@ def _run_mega(client: str, *args: str) -> subprocess.CompletedProcess[str]:
             f"MEGAcmd not found at {client}. Install it from https://mega.io/cmd "
             "or set script.download.mega_client in config.yaml."
         ) from e
+
+
+def _run_mega_fast(client: str, *args: str) -> subprocess.CompletedProcess[str]:
+    """Like _run_mega for the commands in megapipe.COMMANDS, but without starting a program."""
+    try:
+        code, output = megapipe.run(*args)
+    except megapipe.PipeUnavailable:
+        return _run_mega(client, *args)
+    return subprocess.CompletedProcess([client, *args], code, output)
 
 
 @contextmanager
@@ -131,7 +143,7 @@ def list_folder(folder: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]
     """
     client = os.path.expandvars(_load_config()["download"]["mega_client"])
     folder = "/" + folder.strip("/")
-    result = _run_mega(
+    result = _run_mega_fast(
         client, "ls", "-l", "--show-handles", "--time-format=ISO6081_WITH_TIME", folder
     )
     if result.returncode != 0:
@@ -172,7 +184,7 @@ def download_preview(path: str, target: Path) -> bool:
     for command in ("preview", "thumbnail"):
         with _temp_dir(target.parent) as tmp:
             out = tmp / "preview.jpg"
-            result = _run_mega(client, command, path, str(out))
+            result = _run_mega_fast(client, command, path, str(out))
             if result.returncode != 0:
                 continue
             # depending on the version, the JPEG is written to that path or into a folder there

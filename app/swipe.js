@@ -2,6 +2,7 @@
 // is showing (the feed, search results or a MEGA folder).
 
 import { $, canOpen, ensureLocal, fill, fmtTime, h, icon, isLocal, loopClip, progressText, stopVideo } from './util.js'
+import { holdToFastForward, scrubber } from './player.js'
 
 const dlg = $('#swipe')
 const track = $('#swipe-track')
@@ -11,9 +12,10 @@ const muteBtn = $('#swipe-mute')
 let ctx = null // {items: () => [], more: async () => bool, onInfo(index), onClose(index), onTag(tag)}
 let active = -1
 let muted = localStorage.getItem('vsearch.swipeMuted') === '1'
-const mounted = new Map() // index -> {video, setLoop}
+const mounted = new Map() // index -> {video, bar}
 let observer = null
 
+const SKIP = 5 // seconds the left and right arrow keys move
 const KEEP = 2 // slides either side of the current one that keep their media
 
 /**
@@ -96,7 +98,8 @@ function playActive(video) {
 function mount(i) {
   const item = ctx.items()[i]
   const slide = track.children[i]
-  const entry = { video: null }
+  const bar = scrubber(item)
+  const entry = { video: null, bar }
   mounted.set(i, entry)
 
   const box = h('div', { class: 'slide-media' })
@@ -105,7 +108,6 @@ function mount(i) {
   box.append(poster)
 
   const note = h('div', { class: 'slide-note', hidden: true })
-  const bar = h('div', { class: 'slide-progress' }, h('span'))
   const tapIcon = h('div', { class: 'slide-tap', hidden: true }, icon('play', 'icon lg'))
 
   const show = () => {
@@ -123,13 +125,10 @@ function mount(i) {
     }
     const video = h('video', { class: 'slide-full', playsinline: true, preload: 'auto', loop: item.kind !== 'clip' })
     video.muted = muted
-    entry.setLoop = loopClip(video, item)
+    loopClip(video, item)
+    bar.attach(video)
+    video.addEventListener('play', () => (tapIcon.hidden = true))
     video.addEventListener('playing', () => poster.remove())
-    video.addEventListener('timeupdate', () => {
-      const len = item.kind === 'clip' ? item.end - item.start : video.duration
-      const t = item.kind === 'clip' ? video.currentTime - item.start : video.currentTime
-      if (len > 0) bar.firstChild.style.width = `${Math.min(100, (100 * t) / len)}%`
-    })
     video.addEventListener('error', () => {
       if (mounted.get(i) !== entry) return
       note.hidden = false
@@ -171,13 +170,12 @@ function mount(i) {
     else entry.start = start
   }
 
+  holdToFastForward(box)
   box.addEventListener('click', () => {
     const v = entry.video
     if (!v) return
-    if (v.paused) {
-      v.play().catch(() => {})
-      tapIcon.hidden = true
-    } else {
+    if (v.paused) v.play().catch(() => {})
+    else {
       v.pause()
       tapIcon.hidden = false
     }
@@ -222,7 +220,7 @@ function mount(i) {
     ),
     h('a', { class: 'icon-btn', href: item.media_url, target: '_blank', rel: 'noopener', 'aria-label': 'Open original' }, icon('external')),
   )
-  fill(slide, box, tapIcon, note, cap, actions, item.kind !== 'image' ? bar : '')
+  fill(slide, box, tapIcon, note, cap, actions, item.kind !== 'image' ? bar.el : '')
 }
 
 function unmount(i) {
@@ -266,6 +264,8 @@ dlg.addEventListener('keydown', (e) => {
   if (e.target.closest('input, textarea')) return
   if (e.key === 'ArrowDown' || e.key === 'j' || e.key === 'PageDown') go(1)
   else if (e.key === 'ArrowUp' || e.key === 'k' || e.key === 'PageUp') go(-1)
+  else if (e.key === 'ArrowRight') mounted.get(active)?.bar.seekBy(SKIP)
+  else if (e.key === 'ArrowLeft') mounted.get(active)?.bar.seekBy(-SKIP)
   else if (e.key === 'm') toggleMute()
   else if (e.key === ' ') {
     const v = mounted.get(active)?.video

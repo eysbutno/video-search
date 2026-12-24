@@ -134,8 +134,11 @@ export function progressText(st) {
   return `downloading from mega · ${fmtBytes(st.bytes)}${st.size ? ` / ${fmtBytes(st.size)}` : ''}`
 }
 
-/** Play a clip from start to end on a loop; returns a function that turns looping on/off. */
-export function loopClip(video, item) {
+/**
+ * Play a clip from start to end on a loop; returns a function that turns looping on/off.
+ * onLeave is called when someone seeks out of the clip while it's looping.
+ */
+export function loopClip(video, item, onLeave = () => {}) {
   let looping = item.kind === 'clip'
   video.addEventListener('loadedmetadata', () => {
     if (item.start > 0) video.currentTime = item.start
@@ -145,6 +148,10 @@ export function loopClip(video, item) {
       video.currentTime = item.start
       video.play().catch(() => {})
     }
+  })
+  video.addEventListener('seeking', () => {
+    const t = video.currentTime
+    if (looping && (t < item.start - 0.5 || t > item.end + 0.5)) onLeave()
   })
   return (on) => {
     looping = on && item.kind === 'clip'
