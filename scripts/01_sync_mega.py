@@ -9,8 +9,12 @@ Usage: python scripts/01_sync_mega.py /Videos/clip.mp4
 import argparse
 import os
 import re
+import shutil
 import subprocess
-import tempfile
+import time
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -38,6 +42,38 @@ def _run_mega(client: str, *args: str) -> subprocess.CompletedProcess[str]:
             f"MEGAcmd not found at {client}. Install it from https://mega.io/cmd "
             "or set script.download.mega_client in config.yaml."
         ) from e
+
+
+@contextmanager
+def _temp_dir(parent: Path) -> Iterator[Path]:
+    """Make a temporary folder that MEGAcmd can write to, and delete it afterwards.
+
+    Not tempfile: on Windows it only lets the folder's owner in, which locks out MEGAcmd's
+    server when this runs as administrator and the server doesn't. A plain mkdir inherits
+    the parent's permissions.
+    """
+    path = parent / f".partial-{uuid.uuid4().hex}"
+    path.mkdir(parents=True)
+    try:
+        yield path
+    finally:
+        for _ in range(10):
+            shutil.rmtree(path, ignore_errors=True)
+            if not path.exists():
+                break
+            time.sleep(0.2)
+
+
+def _move(source: Path, target: Path) -> None:
+    """Move a finished download into place, waiting if another program still has it open."""
+    for attempt in range(20):
+        try:
+            source.replace(target)
+            return
+        except PermissionError:  # MEGAcmd or a virus scanner, usually for a moment
+            if attempt == 19:
+                raise
+            time.sleep(0.5)
 
 
 def _require_login(client: str) -> None:
@@ -134,17 +170,39 @@ def download_preview(path: str, target: Path) -> bool:
     client = os.path.expandvars(_load_config()["download"]["mega_client"])
     target.parent.mkdir(parents=True, exist_ok=True)
     for command in ("preview", "thumbnail"):
-        with tempfile.TemporaryDirectory(dir=target.parent, prefix=".partial-") as tmp:
-            out = Path(tmp) / "preview.jpg"
+        with _temp_dir(target.parent) as tmp:
+            out = tmp / "preview.jpg"
             result = _run_mega(client, command, path, str(out))
             if result.returncode != 0:
                 continue
             # depending on the version, the JPEG is written to that path or into a folder there
-            found = [out] if out.is_file() else [p for p in Path(tmp).rglob("*") if p.is_file()]
+            found = [out] if out.is_file() else [p for p in tmp.rglob("*") if p.is_file()]
             if found and found[0].stat().st_size > 0:
-                found[0].replace(target)
+                _move(found[0], target)
                 return True
     return False
+
+
+def serve(handle: str) -> str:
+    """Have MEGAcmd serve one file for streaming, and return its URL on this machine.
+
+    MEGAcmd keeps serving it, even after a restart, until unserve is called.
+    """
+    client = os.path.expandvars(_load_config()["download"]["mega_client"])
+    result = _run_mega(client, "webdav", handle)
+    # "Serving via webdav <path>: http://127.0.0.1:4443/<handle>/<name>"
+    urls = re.findall(r"http://(?:127\.0\.0\.1|\[::1\]):\d+/.*", result.stdout)
+    if result.returncode != 0 or not urls:
+        raise RuntimeError(f"MEGAcmd could not stream the file: {result.stdout.strip()}")
+    return urls[-1].strip()
+
+
+def unserve(handle: str) -> None:
+    """Stop serving a file; the file itself is untouched. Fine if it isn't being served."""
+    client = os.path.expandvars(_load_config()["download"]["mega_client"])
+    result = _run_mega(client, "webdav", "-d", handle)
+    if result.returncode != 0 and "is not served" not in result.stdout:
+        raise RuntimeError(f"MEGAcmd could not stop streaming: {result.stdout.strip()}")
 
 
 def download(path: str, handle: str | None = None) -> Path:
@@ -168,15 +226,15 @@ def download(path: str, handle: str | None = None) -> Path:
     _require_login(client)
     raw_dir.mkdir(parents=True, exist_ok=True)
     # Download to a temp dir first so an interrupted transfer never looks complete.
-    with tempfile.TemporaryDirectory(dir=raw_dir, prefix=".partial-") as tmp:
-        result = _run_mega(client, "get", handle or path, tmp)
+    with _temp_dir(raw_dir) as tmp:
+        result = _run_mega(client, "get", handle or path, str(tmp))
         if result.returncode != 0:
             raise RuntimeError(f"MEGA download failed for {path}: {result.stdout.strip()}")
 
-        items = list(Path(tmp).iterdir())
+        items = list(tmp.iterdir())
         if len(items) != 1 or not items[0].is_file():
             raise RuntimeError(f"Expected {path} to be a single file on MEGA")
-        items[0].replace(target)
+        _move(items[0], target)
 
     return target
 

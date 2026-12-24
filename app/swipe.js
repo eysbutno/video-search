@@ -1,7 +1,7 @@
 // Reels-style swipe view: one item per screen, snapping vertically, over whatever collection
 // is showing (the feed, search results or a MEGA folder).
 
-import { $, ensureLocal, fill, fmtTime, h, icon, isLocal, loopClip, progressText, stopVideo } from './util.js'
+import { $, canOpen, ensureLocal, fill, fmtTime, h, icon, isLocal, loopClip, progressText, stopVideo } from './util.js'
 
 const dlg = $('#swipe')
 const track = $('#swipe-track')
@@ -131,8 +131,18 @@ function mount(i) {
       if (len > 0) bar.firstChild.style.width = `${Math.min(100, (100 * t) / len)}%`
     })
     video.addEventListener('error', () => {
-      note.textContent = "couldn't play this video"
+      if (mounted.get(i) !== entry) return
       note.hidden = false
+      if (isLocal(item)) {
+        note.textContent = "couldn't play this video"
+        return
+      }
+      const retry = () => {
+        video.remove()
+        entry.video = null
+        download()
+      }
+      fill(note, "couldn't stream this video. ", h('button', { class: 'sketch-btn small', type: 'button', onclick: retry }, 'download it instead'))
     })
     video.src = item.media_url
     entry.video = video
@@ -140,20 +150,23 @@ function mount(i) {
     if (i === active) playActive(video)
   }
 
-  if (isLocal(item)) show()
-  else {
+  const download = () => {
     note.hidden = false
     note.textContent = 'waiting to download from mega…'
-    // only download the current slide and the next one, not everything nearby
-    const start = () =>
-      ensureLocal(item, (st) => (note.textContent = progressText(st)))
-        .then((ok) => {
-          if (ok) {
-            note.hidden = true
-            show()
-          }
-        })
-        .catch((e) => (note.textContent = e.message))
+    ensureLocal(item, (st) => (note.textContent = progressText(st)))
+      .then((ok) => {
+        if (ok) {
+          note.hidden = true
+          show()
+        }
+      })
+      .catch((e) => (note.textContent = e.message))
+  }
+
+  if (isLocal(item)) show()
+  else {
+    // only stream or download the current slide and the next one, not everything nearby
+    const start = canOpen(item) ? show : download
     if (Math.abs(i - active) <= 1) start()
     else entry.start = start
   }

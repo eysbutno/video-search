@@ -68,6 +68,11 @@ app:
   thumb_dir: data/thumbs   # cached thumbnails (and HEIC photos converted for the browser)
   thumb_size: 480          # longer side of a thumbnail, in pixels
   feed_page: 30            # tiles per page on the randomized home feed
+  # play MEGA videos while they load, instead of downloading the whole file first
+  stream:
+    enabled: true
+    idle_minutes: 10       # MEGAcmd stops serving a file this long after it was last watched
+    state_path: data/streams.json  # files MEGAcmd is serving, to clean up after a crash
   # starting values for the settings panel; each browser keeps its own changes
   defaults:
     k: 100                 # nearest segments to fetch from FAISS

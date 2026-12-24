@@ -102,6 +102,9 @@ export async function copyText(text) {
 /** Whether the item's original can be played or shown without downloading it first. */
 export const isLocal = (item) => !item.remote || item.local
 
+/** Whether it can be opened right away: on disk, or a video that plays while it loads from MEGA. */
+export const canOpen = (item) => isLocal(item) || Boolean(item.stream)
+
 /**
  * Make sure a MEGA file is on disk, downloading it if needed.
  * onProgress gets {state, bytes, size}. Resolves true once it's there, false if it failed.

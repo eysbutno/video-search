@@ -6,7 +6,7 @@ Endpoints (all JSON unless noted):
   GET  /api/search?q&k&threshold&max_per_video
                                  text search; "#dog #beach" searches tags instead
   POST /api/search/image?...     image search; the body is the image file itself
-  GET  /api/media/{id}           the original video or photo (file)
+  GET  /api/media/{id}           the original video or photo (file, or streamed from MEGA)
   GET  /api/thumb/{id}           a JPEG thumbnail (file)
 
   GET  /api/meta?handle|folder   tags and fuzzy captions of a file or folder, own and inherited
@@ -18,7 +18,7 @@ Endpoints (all JSON unless noted):
   GET  /api/mega/thumb?handle&path   MEGA's preview of a file (file)
   POST /api/mega/fetch           start downloading a file: {"handle", "path", "size"?}
   GET  /api/mega/fetch?handle&path   how far that download is
-  GET  /api/mega/media?handle&path   the file, once downloaded (file)
+  GET  /api/mega/media?handle&path   the file, once downloaded; videos are streamed until then
 
   GET  /api/import?since         status and new log lines of the MEGA import
   POST /api/import               start one: {"folder": "/Videos", "limit": 5}
@@ -27,29 +27,40 @@ Endpoints (all JSON unless noted):
 """
 
 import io
+import mimetypes
 import random
 import sqlite3
 import threading
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlencode
 
 import yaml
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.types import Receive, Scope, Send
 
 from vsearch import db
-from vsearch.api import importer, media, mega
+from vsearch.api import importer, media, mega, stream
 from vsearch.api.scripts import load
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 MAX_UPLOAD = 50 * 1024 * 1024
 
-app = FastAPI(title="vsearch")
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    stream.streams.start()
+    yield
+    await run_in_threadpool(stream.streams.close)
+
+
+app = FastAPI(title="vsearch", lifespan=_lifespan)
 
 # the embedding model isn't safe to call from several threads at once
 _model_lock = threading.Lock()
@@ -76,6 +87,11 @@ def _split(path: str) -> tuple[str, str]:
 
 def _mega_query(handle: str, path: str) -> str:
     return urlencode({"handle": handle, "path": path})
+
+
+def _streamable(name: str) -> bool:
+    """Whether a MEGA file can be played before it is downloaded."""
+    return PurePosixPath(name).suffix.lower() in media.BROWSER_VIDEO and stream.enabled()
 
 
 def _items(
@@ -109,6 +125,7 @@ def _items(
             # a MEGA file whose original isn't on disk can be downloaded again
             "remote": is_mega,
             "local": media.raw_path(handle, path) is not None,
+            "stream": is_mega and _streamable(name),
             "status": "done",
         })
     return items
@@ -248,16 +265,46 @@ def _serve(source: Path, is_image: bool) -> FileResponse:
     return FileResponse(source, headers={"Cache-Control": "private, max-age=3600"})
 
 
+class _MegaStream(StreamingResponse):
+    """A StreamingResponse that stops reading from MEGA as soon as the browser goes away."""
+
+    def __init__(self, body: stream.Body, **kwargs: Any) -> None:
+        super().__init__(body, **kwargs)
+        self._body = body
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._body.close()
+
+
+def _stream(handle: str, name: str, request: Request) -> StreamingResponse:
+    try:
+        status, headers, body = stream.streams.open(handle, request.headers.get("range"))
+    except RuntimeError as e:
+        raise HTTPException(502, str(e)) from e
+    return _MegaStream(
+        body,
+        status_code=status,
+        headers={**headers, "Cache-Control": "no-store"},
+        media_type=mimetypes.guess_type(name)[0] or "application/octet-stream",
+    )
+
+
 def _jpeg(path: Path) -> FileResponse:
     return FileResponse(path, media_type="image/jpeg",
                         headers={"Cache-Control": "private, max-age=86400"})
 
 
 @app.get("/api/media/{segment_id}")
-def get_media(segment_id: int) -> FileResponse:
+def get_media(segment_id: int, request: Request) -> Response:
     row = _segment(segment_id)
-    source = media.raw_path(row["mega_handle"], row["mega_path"])
+    handle, path = row["mega_handle"], row["mega_path"]
+    source = media.raw_path(handle, path)
     if source is None:
+        if mega.HANDLE.match(handle) and _streamable(path):
+            return _stream(handle, path, request)
         raise HTTPException(404, "The original file isn't on disk")
     return _serve(source, bool(row["is_image"]))
 
@@ -448,6 +495,7 @@ def mega_ls(path: str = "/") -> dict[str, Any]:
             "thumb_url": f"/api/mega/thumb?{q}",
             "remote": True,
             "local": media.raw_path(handle, fpath) is not None,
+            "stream": _streamable(f["name"]),
             "status": statuses.get(handle),  # None (never seen), pending, done or failed
             "size": f.get("size"),
         })
@@ -498,10 +546,12 @@ def mega_fetch_status(handle: str, path: str) -> dict[str, Any]:
 
 
 @app.get("/api/mega/media")
-def mega_media(handle: str, path: str) -> FileResponse:
+def mega_media(handle: str, path: str, request: Request) -> Response:
     _check(handle)
     source = media.raw_path(handle, path)
     if source is None:
+        if _streamable(path):
+            return _stream(handle, path, request)
         raise HTTPException(409, "Not downloaded yet; POST /api/mega/fetch first")
     return _serve(source, mega.kind_of(path) == "image")
 

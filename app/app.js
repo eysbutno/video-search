@@ -10,6 +10,7 @@ import {
   SVG,
   api,
   copyText,
+  canOpen,
   ensureLocal,
   fill,
   fmtBytes,
@@ -631,7 +632,7 @@ function stopViewerMedia() {
   stopVideo($('video', viewer))
 }
 
-function showViewerMedia(item, box) {
+function showViewerMedia(item, box, onDownload) {
   if (item.kind === 'image') {
     fill(box, h('img', { src: item.media_url, alt: item.name }))
     return () => {}
@@ -639,6 +640,19 @@ function showViewerMedia(item, box) {
   const video = h('video', { controls: true, playsinline: true, autoplay: true, poster: item.thumb_url })
   const setLoop = loopClip(video, item)
   video.addEventListener('error', () => {
+    if (!isLocal(item)) {
+      // MEGAcmd couldn't stream it, or the browser can't play it; don't fetch a big file unasked
+      fill(box,
+        h('img', { src: item.thumb_url, alt: item.name }),
+        h(
+          'div',
+          { class: 'unplayable' },
+          "couldn't stream this video. ",
+          h('button', { class: 'sketch-btn small', type: 'button', onclick: onDownload }, 'download it instead'),
+        ),
+      )
+      return
+    }
     fill(box, 
       h('img', { src: item.thumb_url, alt: item.name }),
       h(
@@ -672,8 +686,7 @@ function renderViewer() {
     setLoop(on)
   }
 
-  if (isLocal(item)) setLoop = showViewerMedia(item, box)
-  else {
+  const download = () => {
     const note = h('div', { class: 'unplayable' }, 'waiting to download from mega…')
     const poster = h('img', { src: item.thumb_url, alt: item.name })
     poster.addEventListener('error', () => poster.remove())
@@ -692,6 +705,8 @@ function renderViewer() {
         if (token === viewerToken) note.textContent = e.message
       })
   }
+  if (canOpen(item)) setLoop = showViewerMedia(item, box, download)
+  else download()
   renderViewerInfo(item, onLoop)
   $('#viewer-prev').disabled = viewerIndex <= 0
   $('#viewer-next').disabled = viewerIndex >= state.items.length - 1 && !(state.mode === 'home' && state.home.next != null)
@@ -711,7 +726,7 @@ function renderViewerInfo(item, setLoop) {
   ]
 
   const loopBtn =
-    item.kind === 'clip' && isLocal(item)
+    item.kind === 'clip' && canOpen(item)
       ? h(
           'button',
           {
@@ -763,7 +778,7 @@ function renderViewerInfo(item, setLoop) {
       swipeOpen()
         ? null
         : h('button', { class: 'sketch-btn', type: 'button', onclick: () => { const i = viewerIndex; viewer.close(); openSwipeAt(i) } }, 'swipe from here'),
-      isLocal(item) ? h('a', { class: 'sketch-btn', href: item.media_url, target: '_blank', rel: 'noopener' }, 'open original') : null,
+      canOpen(item) ? h('a', { class: 'sketch-btn', href: item.media_url, target: '_blank', rel: 'noopener' }, 'open original') : null,
       h('button', { class: 'sketch-btn', type: 'button', onclick: () => copyText(item.path) }, 'copy path'),
     ),
   )
