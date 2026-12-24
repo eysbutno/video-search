@@ -8,10 +8,22 @@ Endpoints (all JSON unless noted):
   POST /api/search/image?...     image search; the body is the image file itself
   GET  /api/media/{id}           the original video or photo (file)
   GET  /api/thumb/{id}           a JPEG thumbnail (file)
+
+  GET  /api/meta?handle|folder   tags and fuzzy captions of a file or folder, own and inherited
+  POST /api/tags                 {"handle" or "folder", "path"?, "add": [...], "remove": [...]}
+  POST /api/caption              {"handle" or "folder", "path"?, "caption": "..." ("" removes)}
+  GET  /api/index                state of the index rebuild that caption changes start
+
+  GET  /api/mega/ls?path         a MEGA folder: its subfolders and media files
+  GET  /api/mega/thumb?handle&path   MEGA's preview of a file (file)
+  POST /api/mega/fetch           start downloading a file: {"handle", "path", "size"?}
+  GET  /api/mega/fetch?handle&path   how far that download is
+  GET  /api/mega/media?handle&path   the file, once downloaded (file)
+
   GET  /api/import?since         status and new log lines of the MEGA import
   POST /api/import               start one: {"folder": "/Videos", "limit": 5}
   POST /api/import/cancel
-  POST /api/reindex              rebuild the FAISS index (e.g. after captions change)
+  POST /api/reindex              rebuild the FAISS index now
 """
 
 import io
@@ -22,6 +34,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any
+from urllib.parse import urlencode
 
 import yaml
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -30,7 +43,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from vsearch import db
-from vsearch.api import importer, media
+from vsearch.api import importer, media, mega
+from vsearch.api.scripts import load
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 MAX_UPLOAD = 50 * 1024 * 1024
@@ -55,10 +69,13 @@ def _connect() -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
-def _file_tags(conn: sqlite3.Connection, handles: set[str]) -> dict[str, list[str]]:
-    if not handles:
-        return {}
-    return {h: sorted(t) for h, t in db.file_tags(conn).items() if h in handles}
+def _split(path: str) -> tuple[str, str]:
+    p = PurePosixPath(path.replace("\\", "/"))
+    return p.name, str(p.parent)
+
+
+def _mega_query(handle: str, path: str) -> str:
+    return urlencode({"handle": handle, "path": path})
 
 
 def _items(
@@ -66,24 +83,33 @@ def _items(
 ) -> list[dict[str, Any]]:
     """Turn segment ids into what the UI shows, in the same order."""
     rows = db.get_segments(conn, ids)
-    tags = _file_tags(conn, {r["mega_handle"] for r in rows})
+    tags = db.file_tags(conn) if rows else {}
     items = []
     for r in rows:
-        path = PurePosixPath(r["mega_path"].replace("\\", "/"))
+        handle, path = r["mega_handle"], r["mega_path"]
+        name, folder = _split(path)
         kind = "image" if r["is_image"] else "video" if r["is_video"] else "clip"
+        is_mega = bool(mega.HANDLE.match(handle))
         items.append({
             "id": r["id"],
-            "handle": r["mega_handle"],
-            "path": str(path),
-            "name": path.name,
-            "folder": str(path.parent),
+            "key": f"s{r['id']}",
+            "handle": handle,
+            "path": path,
+            "name": name,
+            "folder": folder,
             "kind": kind,
             "start": r["start_s"],
             "end": r["end_s"],
             "score": None if scores is None else scores.get(r["id"]),
             "transcript": r["transcript"] or "",
-            "tags": tags.get(r["mega_handle"], []),
-            "playable": kind == "image" or path.suffix.lower() in media.BROWSER_VIDEO,
+            "tags": sorted(tags.get(handle, ())),
+            "playable": kind == "image" or PurePosixPath(name).suffix.lower() in media.BROWSER_VIDEO,
+            "media_url": f"/api/media/{r['id']}",
+            "thumb_url": f"/api/thumb/{r['id']}",
+            # a MEGA file whose original isn't on disk can be downloaded again
+            "remote": is_mega,
+            "local": media.raw_path(handle, path) is not None,
+            "status": "done",
         })
     return items
 
@@ -146,13 +172,10 @@ def feed(seed: int = 0, offset: int = Query(0, ge=0), limit: int | None = None) 
         }
 
 
-def _results(
-    hits: list[tuple[int, float]], max_per_video: int
-) -> dict[str, Any]:
+def _results(hits: list[tuple[int, float]], max_per_video: int) -> dict[str, Any]:
     with _connect() as conn:
         items = _items(conn, [i for i, _ in hits], dict(hits))
-    shown = _cap_per_file(items, max_per_video)
-    return {"items": shown, "hits": len(items)}
+    return {"items": _cap_per_file(items, max_per_video), "hits": len(items)}
 
 
 @app.get("/api/search")
@@ -210,38 +233,277 @@ async def search_image(
 # ---- media --------------------------------------------------------------------------
 
 
-def _segment(segment_id: int) -> tuple[dict[str, Any], Path]:
+def _segment(segment_id: int) -> dict[str, Any]:
     with _connect() as conn:
         rows = db.get_segments(conn, [segment_id])
     if not rows:
         raise HTTPException(404, "No such segment")
-    row = rows[0]
-    source = media.raw_path(row["mega_handle"], row["mega_path"])
-    if source is None:
-        raise HTTPException(404, "The original file isn't on disk")
-    return row, source
+    return rows[0]
 
 
-@app.get("/api/media/{segment_id}")
-def get_media(segment_id: int) -> FileResponse:
-    row, source = _segment(segment_id)
-    if row["is_image"]:
+def _serve(source: Path, is_image: bool) -> FileResponse:
+    if is_image:
         source = media.browser_image(source)
     # FileResponse handles Range requests, so the browser can seek in videos
     return FileResponse(source, headers={"Cache-Control": "private, max-age=3600"})
 
 
+def _jpeg(path: Path) -> FileResponse:
+    return FileResponse(path, media_type="image/jpeg",
+                        headers={"Cache-Control": "private, max-age=86400"})
+
+
+@app.get("/api/media/{segment_id}")
+def get_media(segment_id: int) -> FileResponse:
+    row = _segment(segment_id)
+    source = media.raw_path(row["mega_handle"], row["mega_path"])
+    if source is None:
+        raise HTTPException(404, "The original file isn't on disk")
+    return _serve(source, bool(row["is_image"]))
+
+
 @app.get("/api/thumb/{segment_id}")
 def get_thumb(segment_id: int) -> FileResponse:
-    row, source = _segment(segment_id)
-    # a frame a little into the clip is less often a black transition frame
-    at = row["start_s"] + min(1.0, (row["end_s"] - row["start_s"]) / 2)
+    row = _segment(segment_id)
+    handle, path = row["mega_handle"], row["mega_path"]
+    source = media.raw_path(handle, path)
     try:
-        thumb = media.thumbnail(source, at, bool(row["is_image"]))
+        if source is not None:
+            # a frame a little into the clip is less often a black transition frame
+            at = row["start_s"] + min(1.0, (row["end_s"] - row["start_s"]) / 2)
+            return _jpeg(media.thumbnail(source, at, bool(row["is_image"])))
+        if mega.HANDLE.match(handle) and (thumb := mega.preview(handle, path)) is not None:
+            return _jpeg(thumb)  # the original was deleted; MEGA's preview will do
     except Exception as e:
         raise HTTPException(500, f"Could not make a thumbnail: {e}") from e
-    return FileResponse(thumb, media_type="image/jpeg",
-                        headers={"Cache-Control": "private, max-age=86400"})
+    raise HTTPException(404, "The original file isn't on disk")
+
+
+# ---- tags and fuzzy captions --------------------------------------------------------
+
+
+def _meta(conn: sqlite3.Connection, handle: str | None, folder: str | None, path: str | None) -> dict[str, Any]:
+    """Tags and fuzzy captions set on a file or folder, and those it gets from folders above."""
+    if handle is not None:
+        path = db.file_paths(conn).get(handle) or path
+        if path is None:
+            raise HTTPException(404, "Unknown file; give its path")
+    else:
+        assert folder is not None
+        path = db.normalize_folder(folder)
+    parents = list(db.parent_folders(path))  # nearest first
+
+    own_tags, inherited = [], []
+    for row in db.list_tags(conn):
+        if (handle is not None and row["mega_handle"] == handle) or (
+            handle is None and row["folder"] == path
+        ):
+            own_tags.append(row["tag"])
+        elif row["folder"] in parents:
+            inherited.append({"tag": row["tag"], "folder": row["folder"]})
+
+    caption, folder_caption = None, None
+    captions = db.list_fuzzy_captions(conn)
+    by_folder = {r["folder"]: r["caption"] for r in captions if r["folder"] is not None}
+    if handle is not None:
+        caption = next((r["caption"] for r in captions if r["mega_handle"] == handle), None)
+    else:
+        caption = by_folder.get(path)
+    if nearest := next((f for f in parents if f in by_folder), None):
+        folder_caption = {"folder": nearest, "caption": by_folder[nearest]}
+
+    return {
+        "handle": handle,
+        "folder": None if handle is not None else path,
+        "path": path,
+        "tags": sorted(own_tags),
+        "inherited_tags": sorted(inherited, key=lambda t: (t["tag"], t["folder"])),
+        "caption": caption,
+        "inherited_caption": folder_caption,
+        "index": importer.rebuilder.status(),
+    }
+
+
+class Target(BaseModel):
+    handle: str | None = None
+    folder: str | None = None
+    path: str | None = None  # a MEGA file's path, so one not ingested yet can be registered
+
+
+def _target(conn: sqlite3.Connection, t: Target) -> dict[str, str]:
+    """Return the db keyword arguments for t, registering a MEGA file the db doesn't know yet."""
+    if (t.handle is None) == (t.folder is None):
+        raise HTTPException(400, "Give either a handle or a folder")
+    if t.folder is not None:
+        if not t.folder.strip():
+            raise HTTPException(400, "Empty folder")
+        return {"folder": db.normalize_folder(t.folder)}
+    if t.handle not in db.file_paths(conn):
+        if not (mega.HANDLE.match(t.handle) and t.path):
+            raise HTTPException(404, "Unknown file")
+        # registered as pending, so the next import of its folder picks it up as usual
+        db.add_files(conn, {t.handle: t.path})
+    return {"handle": t.handle}
+
+
+@app.get("/api/meta")
+def get_meta(handle: str | None = None, folder: str | None = None, path: str | None = None) -> dict[str, Any]:
+    if (handle is None) == (folder is None):
+        raise HTTPException(400, "Give either a handle or a folder")
+    with _connect() as conn:
+        return _meta(conn, handle, folder, path)
+
+
+class TagEdit(Target):
+    add: list[str] = []
+    remove: list[str] = []
+
+
+@app.post("/api/tags")
+def edit_tags(req: TagEdit) -> dict[str, Any]:
+    add = [t.strip().lstrip("#") for t in req.add if t.strip().lstrip("#")]
+    remove = [t.strip().lstrip("#") for t in req.remove if t.strip().lstrip("#")]
+    with _connect() as conn:
+        target = _target(conn, req)
+        if add:
+            db.add_tags(conn, add, **target)
+        if remove:
+            db.remove_tags(conn, remove, **target)
+        return _meta(conn, target.get("handle"), target.get("folder"), req.path)
+
+
+class CaptionEdit(Target):
+    caption: str = ""
+
+
+@app.post("/api/caption")
+def edit_caption(req: CaptionEdit) -> dict[str, Any]:
+    with _connect() as conn:
+        target = _target(conn, req)
+        if req.caption.strip():
+            with _model_lock:  # embeds the caption
+                load("caption").set_fuzzy(conn, [target], req.caption)
+            changed = True
+        else:
+            changed = db.remove_fuzzy_caption(conn, **target)
+        if changed:
+            importer.rebuilder.schedule()  # captions only reach search through the index
+        return _meta(conn, target.get("handle"), target.get("folder"), req.path)
+
+
+@app.get("/api/index")
+def index_status() -> dict[str, Any]:
+    return importer.rebuilder.status()
+
+
+# ---- MEGA explorer ------------------------------------------------------------------
+
+
+@app.get("/api/mega/ls")
+def mega_ls(path: str = "/") -> dict[str, Any]:
+    folder = db.normalize_folder("/" + path.strip("/"))
+    try:
+        folders, files = mega.list_folder(folder)
+    except RuntimeError as e:
+        raise HTTPException(502, str(e)) from e
+
+    media_files = [(f, mega.kind_of(f["name"])) for f in files if f["handle"]]
+    media_files = [(f, k) for f, k in media_files if k is not None]
+    handles = [f["handle"] for f, _ in media_files]
+    with _connect() as conn:
+        statuses = db.file_statuses(conn)
+        tags = db.file_tags(conn)
+        whole: dict[str, sqlite3.Row] = {}
+        if handles:
+            cursor = conn.cursor()
+            cursor.row_factory = sqlite3.Row
+            marks = ",".join("?" * len(handles))
+            for row in cursor.execute(
+                "SELECT id, mega_handle, end_s, transcript FROM segments WHERE deleted = 0 "
+                f"AND (is_video = 1 OR is_image = 1) AND mega_handle IN ({marks})",
+                handles,
+            ):
+                whole[row["mega_handle"]] = row
+
+    items = []
+    for f, kind in media_files:
+        handle, fpath = f["handle"], f["path"]
+        seg = whole.get(handle)
+        q = _mega_query(handle, fpath)
+        items.append({
+            "id": seg["id"] if seg else None,
+            "key": handle,
+            "handle": handle,
+            "path": fpath,
+            "name": f["name"],
+            "folder": folder,
+            "kind": kind,
+            "start": 0.0,
+            "end": seg["end_s"] if seg else 0.0,
+            "score": None,
+            "transcript": (seg["transcript"] or "") if seg else "",
+            "tags": sorted(tags.get(handle, ())),
+            "playable": kind == "image" or PurePosixPath(f["name"]).suffix.lower() in media.BROWSER_VIDEO,
+            "media_url": f"/api/mega/media?{q}",
+            "thumb_url": f"/api/mega/thumb?{q}",
+            "remote": True,
+            "local": media.raw_path(handle, fpath) is not None,
+            "status": statuses.get(handle),  # None (never seen), pending, done or failed
+            "size": f.get("size"),
+        })
+    return {
+        "path": folder,
+        "parent": None if folder == "/" else str(PurePosixPath(folder).parent),
+        "folders": folders,
+        "items": items,
+        "other_files": len(files) - len(items),
+    }
+
+
+def _check(handle: str) -> None:
+    try:
+        mega.check_handle(handle)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@app.get("/api/mega/thumb")
+def mega_thumb(handle: str, path: str) -> FileResponse:
+    _check(handle)
+    try:
+        thumb = mega.preview(handle, path)
+    except Exception as e:
+        raise HTTPException(500, f"Could not get a preview: {e}") from e
+    if thumb is None:
+        raise HTTPException(404, "MEGA has no preview of this file")
+    return _jpeg(thumb)
+
+
+class Fetch(BaseModel):
+    handle: str
+    path: str = Field(min_length=1)
+    size: int | None = None
+
+
+@app.post("/api/mega/fetch")
+def mega_fetch(req: Fetch) -> dict[str, Any]:
+    _check(req.handle)
+    return mega.downloads.start(req.handle, req.path, req.size)
+
+
+@app.get("/api/mega/fetch")
+def mega_fetch_status(handle: str, path: str) -> dict[str, Any]:
+    _check(handle)
+    return mega.downloads.status(handle, path)
+
+
+@app.get("/api/mega/media")
+def mega_media(handle: str, path: str) -> FileResponse:
+    _check(handle)
+    source = media.raw_path(handle, path)
+    if source is None:
+        raise HTTPException(409, "Not downloaded yet; POST /api/mega/fetch first")
+    return _serve(source, mega.kind_of(path) == "image")
 
 
 # ---- import and index ---------------------------------------------------------------

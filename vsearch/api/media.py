@@ -1,6 +1,7 @@
 """Find a segment's original file on disk and make browser-friendly versions of it."""
 
 import hashlib
+import threading
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -32,6 +33,17 @@ def raw_path(handle: str, mega_path: str) -> Path | None:
     return path if path.is_file() else None
 
 
+# One lock per cache file: two requests making the same thumbnail at once would otherwise
+# race, and on Windows replacing a file another request has open fails.
+_locks: dict[str, threading.Lock] = {}
+_locks_guard = threading.Lock()
+
+
+def _lock(target: Path) -> threading.Lock:
+    with _locks_guard:
+        return _locks.setdefault(target.name, threading.Lock())
+
+
 def _cache_dir() -> Path:
     path = ROOT / _load_config()["app"]["thumb_dir"]
     path.mkdir(parents=True, exist_ok=True)
@@ -50,7 +62,13 @@ def thumbnail(source: Path, at: float, is_image: bool) -> Path:
     target = _cache_dir() / _cache_name(source, "thumb", size, round(at, 2))
     if target.is_file():
         return target
+    with _lock(target):
+        if not target.is_file():  # another request may have made it while this one waited
+            _make_thumbnail(source, at, is_image, size, target)
+    return target
 
+
+def _make_thumbnail(source: Path, at: float, is_image: bool, size: int, target: Path) -> None:
     from PIL import Image
 
     if is_image:
@@ -77,7 +95,6 @@ def thumbnail(source: Path, at: float, is_image: bool) -> Path:
     temp = target.with_suffix(".tmp")
     image.save(temp, "JPEG", quality=85)
     temp.replace(target)
-    return target
 
 
 def browser_image(source: Path) -> Path:
@@ -85,10 +102,13 @@ def browser_image(source: Path) -> Path:
     if source.suffix.lower() in BROWSER_IMAGE:
         return source
     target = _cache_dir() / _cache_name(source, "full")
-    if not target.is_file():
-        from vsearch.images import load_image
+    if target.is_file():
+        return target
+    with _lock(target):
+        if not target.is_file():
+            from vsearch.images import load_image
 
-        temp = target.with_suffix(".tmp")
-        load_image(source).save(temp, "JPEG", quality=90)
-        temp.replace(target)
+            temp = target.with_suffix(".tmp")
+            load_image(source).save(temp, "JPEG", quality=90)
+            temp.replace(target)
     return target

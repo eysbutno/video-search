@@ -498,7 +498,7 @@ main {
 }
 .block {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px;
 }
 .block > .tile.tall {
@@ -1326,5 +1326,433 @@ input[type='range']::-moz-range-thumb {
   *::after {
     animation: none !important;
     transition: none !important;
+  }
+}
+
+/* ---- small shared bits ---------------------------------------------------------- */
+
+.small {
+  font-size: 0.8rem;
+}
+.mono {
+  font-family: var(--mono);
+}
+.icon.xs {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2;
+}
+.sketch-btn.small {
+  font-size: 0.95rem;
+  padding: 0.3rem 0.85rem;
+}
+.block-line {
+  display: block;
+  margin-top: 0.4rem;
+}
+.tile.broken::before {
+  content: attr(data-name);
+  padding: 1rem;
+  font-size: 0.95rem;
+  overflow-wrap: anywhere;
+}
+.tile-flag {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  padding: 0 0.5rem;
+  font-family: var(--hand);
+  font-size: 0.85rem;
+  color: #fff;
+  background: rgb(0 0 0 / 0.55);
+  border-radius: var(--sketch-radius);
+  pointer-events: none;
+}
+
+/* ---- mega explorer ---------------------------------------------------------------- */
+
+.crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.1rem 0.35rem;
+}
+.crumbs .crumb {
+  font-family: var(--hand);
+  border-radius: 6px;
+}
+.crumbs button.crumb {
+  color: var(--muted);
+}
+.crumbs button.crumb:hover {
+  color: var(--fg);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  text-decoration-thickness: 1px;
+}
+.crumbs .sep {
+  color: var(--line);
+}
+.head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  flex: none;
+}
+.folders {
+  max-width: 935px;
+  margin: 0 auto 1.25rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 0.6rem;
+}
+.folder-card {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.7rem 0.9rem;
+  text-align: left;
+  border: 1.5px solid var(--line);
+  border-radius: var(--sketch-radius);
+  transition: border-color 150ms, background 150ms, transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.folder-card:nth-child(even) {
+  border-radius: 15px 225px 15px 255px / 255px 15px 225px 15px;
+}
+.folder-card:hover {
+  border-color: var(--fg);
+  background: var(--hover);
+  transform: rotate(-1deg);
+}
+.folder-card .icon.lg {
+  width: 28px;
+  height: 28px;
+}
+.folder-card span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+  font-size: 0.9rem;
+}
+.folder-card.up {
+  color: var(--muted);
+  border-style: dashed;
+}
+
+/* ---- tags & caption editor ------------------------------------------------------ */
+
+.meta h3 {
+  margin-top: 0.75rem;
+}
+.meta h3:first-child {
+  margin-top: 0;
+}
+.meta p {
+  margin: 0.2rem 0 0.5rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-bottom: 0.5rem;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.05rem 0.4rem 0.05rem 0.65rem;
+  font-size: 0.85rem;
+  font-weight: 400;
+  border: 1.3px solid var(--fg);
+  border-radius: var(--sketch-radius);
+}
+.chip button {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  color: var(--muted);
+}
+.chip button:hover {
+  color: var(--fg);
+  background: var(--hover);
+}
+.chip.inherited {
+  padding-right: 0.65rem;
+  color: var(--muted);
+  border: 1.3px dashed var(--line);
+}
+.tag-add {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  margin-bottom: 0.25rem;
+}
+.tag-add input,
+.meta textarea {
+  flex: 1;
+  min-width: 0;
+  padding: 0.4rem 0.6rem;
+  font: inherit;
+  font-size: 0.9rem;
+  color: inherit;
+  background: var(--soft);
+  border: 0;
+  border-radius: 8px;
+  outline: 0;
+}
+.tag-add input:focus,
+.meta textarea:focus {
+  outline: 1.5px solid var(--fg);
+}
+.meta textarea {
+  display: block;
+  width: 100%;
+  resize: vertical;
+  line-height: 1.45;
+}
+.caption-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 0.5rem;
+}
+.inherited-caption .link-btn {
+  font-size: inherit;
+  font-weight: 300;
+}
+.viewer-info button.folder {
+  display: block;
+  margin-top: 0.1rem;
+  font-size: 0.8rem;
+  font-weight: 300;
+  color: var(--muted);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.viewer-info button.folder:hover {
+  color: var(--fg);
+}
+
+/* ---- swipe view ------------------------------------------------------------------ */
+
+.swipe-fab {
+  position: fixed;
+  right: 1.5rem;
+  bottom: 1.5rem;
+  z-index: 14;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.55rem 1.1rem 0.55rem 0.9rem;
+  font-size: 1.1rem;
+  background: var(--fg);
+  color: var(--bg);
+  border-radius: var(--sketch-radius);
+  box-shadow: 0 4px 18px rgb(0 0 0 / 0.18);
+  transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.swipe-fab:hover {
+  transform: rotate(-3deg) scale(1.05);
+}
+
+.swipe {
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  background: #000;
+  color: #fff;
+  overflow: hidden;
+}
+.swipe::backdrop {
+  background: #000;
+}
+.swipe-top {
+  position: absolute;
+  inset: 0 0 auto 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: max(0.5rem, env(safe-area-inset-top)) 0.75rem 0.5rem;
+  background: linear-gradient(rgb(0 0 0 / 0.5), transparent);
+  pointer-events: none;
+}
+.swipe-top > * {
+  pointer-events: auto;
+}
+.swipe-top .hand {
+  font-size: 1.1rem;
+  opacity: 0.85;
+}
+.swipe-track {
+  height: 100%;
+  overflow-y: scroll;
+  scroll-snap-type: y mandatory;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.swipe-track::-webkit-scrollbar {
+  display: none;
+}
+.slide {
+  position: relative;
+  height: 100%;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+  overflow: hidden;
+}
+/* on wide screens, a phone-shaped column in the middle, like Reels on desktop */
+.slide-media {
+  position: absolute;
+  inset: 0;
+  margin-inline: auto;
+  max-width: min(100vw, calc(100dvh * 9 / 16 + 12rem));
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.slide-poster,
+.slide-full {
+  grid-area: 1 / 1;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.slide-poster {
+  filter: blur(1px) brightness(0.8);
+}
+.slide-tap {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  opacity: 0.8;
+}
+.slide-tap .icon.lg {
+  width: 64px;
+  height: 64px;
+}
+.slide-note {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  max-width: 80vw;
+  padding: 0.6rem 1.1rem;
+  text-align: center;
+  font-family: var(--hand);
+  font-size: 1.1rem;
+  background: rgb(0 0 0 / 0.6);
+  border-radius: var(--sketch-radius);
+}
+.slide-cap {
+  position: absolute;
+  left: 0;
+  right: 4.5rem;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 3rem max(1rem, calc(50vw - 18rem)) calc(1.5rem + env(safe-area-inset-bottom));
+  padding-right: 0;
+  background: linear-gradient(transparent, rgb(0 0 0 / 0.65));
+  pointer-events: none;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.5);
+}
+.slide-cap > * {
+  pointer-events: auto;
+}
+.slide-cap strong {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.slide-folder {
+  font-size: 0.8rem;
+  opacity: 0.75;
+  overflow-wrap: anywhere;
+}
+.slide-meta {
+  font-family: var(--hand);
+  font-size: 1rem;
+}
+.slide-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.1rem 0.7rem;
+}
+.slide-tags button {
+  font-weight: 400;
+  font-size: 0.9rem;
+}
+.slide-transcript {
+  max-height: 4.4em;
+  overflow: hidden;
+  font-size: 0.85rem;
+  opacity: 0.9;
+}
+.slide-actions {
+  position: absolute;
+  right: max(0.75rem, calc(50vw - 21rem));
+  bottom: calc(1.5rem + env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+.slide-actions .icon-btn {
+  width: 46px;
+  height: 46px;
+  background: rgb(255 255 255 / 0.12);
+}
+.slide-progress {
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 2px;
+  background: rgb(255 255 255 / 0.2);
+}
+.slide-progress span {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: #fff;
+}
+
+@media (max-width: 1263px) {
+  .slide-cap {
+    padding-left: 1rem;
+  }
+  .slide-actions {
+    right: 0.75rem;
+  }
+}
+
+@media (max-width: 767px) {
+  .swipe-fab {
+    right: 1rem;
+    bottom: calc(4.5rem + env(safe-area-inset-bottom));
+  }
+  .results-head {
+    flex-wrap: wrap;
+  }
+  .head-actions {
+    justify-content: flex-start;
+  }
+  .folders {
+    padding-inline: 0.75rem;
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .tabbar button {
+    padding-inline: 0.6rem;
+  }
+  .slide-media {
+    max-width: none;
   }
 }

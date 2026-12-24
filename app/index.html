@@ -34,6 +34,10 @@
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-search" /></svg>
           <span class="nav-label hand-underline">search<svg class="hand-underline-svg" viewBox="0 0 100 9" preserveAspectRatio="none"><use href="#i-underline" /></svg></span>
         </button>
+        <button class="nav-item" data-nav="mega" type="button">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-folder" /></svg>
+          <span class="nav-label hand-underline">mega<svg class="hand-underline-svg" viewBox="0 0 100 9" preserveAspectRatio="none"><use href="#i-underline" /></svg></span>
+        </button>
         <button class="nav-item" data-nav="import" type="button">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-import" /></svg>
           <span class="nav-label hand-underline">import<svg class="hand-underline-svg" viewBox="0 0 100 9" preserveAspectRatio="none"><use href="#i-underline" /></svg></span>
@@ -93,14 +97,21 @@
 
     <main id="main">
       <div class="results-head" id="results-head" hidden></div>
+      <div id="folders" class="folders" hidden></div>
       <div id="grid" class="grid"></div>
       <div id="sentinel" class="sentinel"></div>
       <div id="status" class="status"></div>
     </main>
 
+    <button type="button" class="swipe-fab" id="swipe-fab" aria-label="Swipe through these" title="swipe through these" hidden>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-swipe" /></svg>
+      <span class="hand">swipe</span>
+    </button>
+
     <nav class="tabbar" aria-label="Navigation">
       <button data-nav="home" type="button" aria-label="Home"><svg class="icon" viewBox="0 0 24 24"><use href="#i-home" /></svg></button>
       <button data-nav="search" type="button" aria-label="Search"><svg class="icon" viewBox="0 0 24 24"><use href="#i-search" /></svg></button>
+      <button data-nav="mega" type="button" aria-label="Browse MEGA"><svg class="icon" viewBox="0 0 24 24"><use href="#i-folder" /></svg></button>
       <button data-nav="import" type="button" aria-label="Import"><svg class="icon" viewBox="0 0 24 24"><use href="#i-import" /></svg><span class="busy-dot" hidden></span></button>
       <button data-nav="settings" type="button" aria-label="Settings"><svg class="icon" viewBox="0 0 24 24"><use href="#i-settings" /></svg></button>
     </nav>
@@ -120,6 +131,31 @@
         <div class="viewer-media" id="viewer-media"></div>
         <div class="viewer-info" id="viewer-info"></div>
       </article>
+    </dialog>
+
+    <!-- swipe view -->
+    <dialog class="swipe" id="swipe" aria-label="Swipe view">
+      <div class="swipe-top">
+        <button type="button" class="icon-btn" id="swipe-close" aria-label="Close"><svg class="icon" viewBox="0 0 24 24"><use href="#i-x" /></svg></button>
+        <span class="hand" id="swipe-count"></span>
+        <button type="button" class="icon-btn" id="swipe-mute" aria-label="Mute"></button>
+      </div>
+      <div class="swipe-track" id="swipe-track"></div>
+    </dialog>
+
+    <!-- folder tags & caption -->
+    <dialog class="panel" id="folder-meta" aria-labelledby="folder-meta-title">
+      <div class="panel-head">
+        <div>
+          <h2 class="hand" id="folder-meta-title">folder tags &amp; caption</h2>
+          <p class="muted small mono" id="folder-meta-path"></p>
+        </div>
+        <button type="button" class="icon-btn" data-close aria-label="Close"><svg class="icon" viewBox="0 0 24 24"><use href="#i-x" /></svg></button>
+      </div>
+      <div class="panel-body">
+        <p class="muted small">these apply to every file in this folder and its subfolders, including ones imported later.</p>
+        <div id="folder-meta-body"></div>
+      </div>
     </dialog>
 
     <!-- settings -->
@@ -247,6 +283,37 @@
         <symbol id="i-clock" viewBox="0 0 24 24">
           <path d="M12.6 3.6c4.6.3 8 4.1 7.7 8.6-.3 4.6-4.2 8-8.7 7.7-4.6-.3-8-4.1-7.7-8.7.3-4.3 3.8-7.6 8.1-7.7" />
           <path d="M12 7.6c0 1.6 0 3.2.1 4.8 1.2.6 2.3 1.2 3.4 1.9" />
+        </symbol>
+        <symbol id="i-folder" viewBox="0 0 24 24">
+          <path d="M3.4 7.1c0-1.1.1-2.1.2-3.1 1.9-.1 3.8-.1 5.6 0 .8.9 1.5 1.8 2.3 2.7 3.1 0 6.2 0 9.2.2.2 4.2.2 8.4 0 12.6-5.7.3-11.4.3-17.1 0-.3-4.1-.3-8.2-.2-12.4Z" />
+          <path d="M3.7 9.6c5.6-.2 11.2-.2 16.8.1" />
+        </symbol>
+        <symbol id="i-up" viewBox="0 0 24 24">
+          <path d="M6.1 10.2c2-2 4-3.9 5.9-5.9 2 1.9 3.9 3.9 5.9 5.9M12.1 4.6c-.2 5-.1 10 .1 15" />
+        </symbol>
+        <symbol id="i-tag" viewBox="0 0 24 24">
+          <path d="M3.7 4.1c2.6-.3 5.3-.4 7.9-.3 3 2.9 5.9 5.9 8.7 8.9-2.4 2.6-4.9 5.1-7.5 7.5-3-2.8-6-5.7-8.9-8.7-.3-2.5-.4-4.9-.2-7.4Z" />
+          <path d="M8 6.9c.8 0 1.4.6 1.4 1.4 0 .8-.6 1.4-1.4 1.4-.8 0-1.4-.6-1.4-1.4" />
+        </symbol>
+        <symbol id="i-info" viewBox="0 0 24 24">
+          <path d="M12.5 3.6c4.6.3 8 4.1 7.7 8.6-.3 4.6-4.2 8-8.7 7.7-4.6-.3-8-4.1-7.7-8.7.3-4.3 3.8-7.6 8.1-7.7" />
+          <path d="M12 10.9c0 1.9.1 3.8 0 5.7M12 7.6v.2" stroke-width="2" />
+        </symbol>
+        <symbol id="i-external" viewBox="0 0 24 24">
+          <path d="M10.4 5.2c-1.9 0-3.9 0-5.8.2-.2 4.7-.2 9.4 0 14 4.7.2 9.3.2 14 0 .2-1.9.2-3.9.2-5.8" />
+          <path d="M14.2 4.4c1.8-.1 3.6-.1 5.4 0 .1 1.8.1 3.6 0 5.4M19.4 4.6c-3 3-6 5.9-9 8.8" />
+        </symbol>
+        <symbol id="i-volume" viewBox="0 0 24 24">
+          <path d="M3.9 9.3c1.2-.1 2.4-.1 3.6 0 1.9-1.6 3.8-3.1 5.8-4.5.2 4.8.2 9.6 0 14.4-2-1.4-3.9-2.9-5.8-4.5-1.2.1-2.4.1-3.6 0-.2-1.8-.2-3.6 0-5.4Z" />
+          <path d="M16.3 9.1c1.5 1.7 1.5 4.1 0 5.8M18.6 6.6c2.8 3 2.8 7.8 0 10.8" />
+        </symbol>
+        <symbol id="i-mute" viewBox="0 0 24 24">
+          <path d="M3.9 9.3c1.2-.1 2.4-.1 3.6 0 1.9-1.6 3.8-3.1 5.8-4.5.2 4.8.2 9.6 0 14.4-2-1.4-3.9-2.9-5.8-4.5-1.2.1-2.4.1-3.6 0-.2-1.8-.2-3.6 0-5.4Z" />
+          <path d="M16.2 9.4c1.5 1.7 3 3.4 4.5 5.1M20.6 9.3c-1.5 1.8-2.9 3.5-4.4 5.2" />
+        </symbol>
+        <symbol id="i-swipe" viewBox="0 0 24 24">
+          <path d="M7.2 3.6c3.2-.2 6.4-.2 9.6.1.3 5.5.3 11.1 0 16.6-3.2.2-6.4.2-9.6-.1-.3-5.5-.3-11.1 0-16.6Z" />
+          <path d="M10.5 9.4c1.3.8 2.6 1.7 3.8 2.6-1.2.9-2.5 1.7-3.8 2.5-.1-1.7-.1-3.4 0-5.1ZM4.2 6.3c-.2 3.8-.2 7.6 0 11.4M19.8 6.2c.2 3.8.2 7.6 0 11.5" />
         </symbol>
         <symbol id="i-underline" viewBox="0 0 100 9">
           <path fill="currentColor" stroke="none" d="M2.0 4.99 L4.4 5.10 L6.8 4.96 L9.2 4.74 L11.6 4.50 L14.0 4.31 L16.4 4.25 L18.8 4.21 L21.2 4.18 L23.6 4.17 L26.0 4.17 L28.4 4.17 L30.8 4.18 L33.2 4.17 L35.6 4.15 L38.0 4.10 L40.4 4.00 L42.8 3.84 L45.2 3.63 L47.6 3.38 L50.0 3.10 L52.4 2.84 L54.8 2.63 L57.2 2.50 L59.6 2.48 L62.0 2.56 L64.4 2.74 L66.8 2.98 L69.2 3.24 L71.6 3.48 L74.0 3.66 L76.4 3.78 L78.8 3.82 L81.2 3.82 L83.6 3.80 L86.0 3.80 L88.4 3.65 L90.8 3.55 L93.2 3.69 L95.6 3.85 L98.0 3.83 L98.0 4.39 L95.6 4.58 L93.2 5.01 L90.8 5.48 L88.4 5.79 L86.0 6.01 L83.6 6.00 L81.2 5.96 L78.8 5.88 L76.4 5.76 L74.0 5.59 L71.6 5.40 L69.2 5.18 L66.8 4.95 L64.4 4.71 L62.0 4.50 L59.6 4.32 L57.2 4.20 L54.8 4.16 L52.4 4.21 L50.0 4.36 L47.6 4.58 L45.2 4.86 L42.8 5.16 L40.4 5.44 L38.0 5.67 L35.6 5.82 L33.2 5.91 L30.8 5.93 L28.4 5.91 L26.0 5.90 L23.6 5.92 L21.2 5.99 L18.8 6.12 L16.4 6.29 L14.0 6.47 L11.6 6.49 L9.2 6.39 L6.8 6.19 L4.4 5.92 L2.0 5.75Z" />

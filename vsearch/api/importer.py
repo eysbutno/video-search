@@ -126,15 +126,60 @@ _index_lock = threading.Lock()
 
 
 def rebuild_index() -> None:
+    """Rebuild the FAISS index, embedding again any caption made with another model."""
     from vsearch import db
-    from vsearch.search import build_index
+    from vsearch.api.scripts import load
 
     with _index_lock:
         conn = db.connect()
         try:
-            build_index(conn)
+            load("caption").reindex(conn)
         finally:
             conn.close()
 
 
+class IndexRebuilder:
+    """Rebuild the index in the background shortly after captions change.
+
+    Several edits in a row cause one rebuild, DELAY seconds after the last.
+    """
+
+    DELAY = 3.0
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._timer: threading.Timer | None = None
+        self.state = "idle"  # idle, pending, running, failed
+        self.error: str | None = None
+
+    def schedule(self) -> None:
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+            self._timer = threading.Timer(self.DELAY, self._run)
+            self._timer.daemon = True
+            self._timer.start()
+            if self.state != "running":
+                self.state = "pending"
+
+    def _run(self) -> None:
+        self.state = "running"
+        try:
+            rebuild_index()
+            self.error = None
+        except Exception as e:
+            self.error = f"{type(e).__name__}: {e}"
+        with self._lock:
+            # another edit may have come in while this ran; its timer is still due
+            timer = self._timer
+            if timer is not None and timer is not threading.current_thread() and timer.is_alive():
+                self.state = "pending"
+            else:
+                self.state = "failed" if self.error else "idle"
+
+    def status(self) -> dict[str, str | None]:
+        return {"state": self.state, "error": self.error}
+
+
+rebuilder = IndexRebuilder()
 job = ImportJob()
