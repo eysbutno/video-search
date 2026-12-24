@@ -34,6 +34,10 @@ script:
     prepare_workers: 1    # clips + Whisper
     embed_workers: 1      # Qwen embedder
 
+    # Keep each file's proxy folder (clips, transcript, embeddings.npz) after it is stored in
+    # the database. false = delete it; failed files always keep theirs, so a retry can reuse it.
+    keep_proxy: false
+
     # How often (seconds) to print the status line when output isn't a terminal (e.g. piped
     # to a log file). In a terminal it refreshes in place every second.
     status_interval: 30

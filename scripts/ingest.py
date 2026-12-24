@@ -10,6 +10,8 @@ Photos take the same route, but are only shrunk and embedded, and get a single s
 With --file, one video or photo already on disk goes through steps 02 and 03 only. It is read in
 place, not copied, and needs no MEGA sign-in.
 
+Once a file is stored, its proxy folder is deleted, unless script.ingest.keep_proxy is true.
+
 Safe to stop and rerun: finished videos are skipped and failed ones are retried last.
 
 While it runs it reports each stage as a video enters it, then how long each stage took and
@@ -65,6 +67,7 @@ class Job:
     path: str
     stage: str = "download"  # then "prepare", then "embed"
     raw: Path | None = None
+    clip_dir: Path | None = None  # its proxy folder, known after "prepare"
     sha256: str = ""
     started: float = 0.0  # perf_counter when its download was submitted
     size: int = 0  # bytes of the raw file
@@ -208,6 +211,19 @@ def _prepare(raw: Path) -> Path:
     return importlib.import_module("02_prepare_media").prepare(raw)
 
 
+def _delete_proxy(clip_dir: Path) -> str | None:
+    """Delete one file's proxy folder; return a warning if that didn't work."""
+    # Step 02 takes an existing folder as finished, so rename it first: a half-deleted one
+    # must not be reused.
+    trash = clip_dir.with_name(f".partial-{clip_dir.name}")
+    try:
+        clip_dir.rename(trash)
+        shutil.rmtree(trash)
+    except OSError as e:
+        return f"warning: could not delete proxy folder {clip_dir}: {e}"
+    return None
+
+
 def _embed(clip_dir: Path) -> list[db.Segment]:
     embeddings = importlib.import_module("03_embed_clips").embed_clips(clip_dir)
     return _load_segments(clip_dir, embeddings)
@@ -264,6 +280,7 @@ def _process(
     prepare_workers: int,
     embed_workers: int,
     status_interval: float,
+    keep_proxy: bool,
 ) -> int:
     """Run every video in todo ({handle: path}) through the steps; return how many failed.
 
@@ -336,6 +353,7 @@ def _process(
             done, _ = wait(running, timeout=1, return_when=FIRST_COMPLETED)
             for future in done:
                 job = running.pop(future)
+                stored = False
                 try:
                     took, result = future.result()
                     job.times[job.stage] = took
@@ -353,11 +371,13 @@ def _process(
                             start(job, "prepare", job.raw)
                         continue
                     if job.stage == "prepare":
+                        job.clip_dir = result
                         job.duration, job.is_image = _media_info(result)
                         start(job, "embed", result)
                         continue
                     db.save_video(conn, job.handle, job.sha256, model, result)
                     outcome = "done"
+                    stored = True
                 except BrokenExecutor as e:
                     raise RuntimeError(
                         f"A worker process crashed during the {job.stage} step. "
@@ -391,6 +411,10 @@ def _process(
                     parked.remove(copy)
                     busy.add(copy.sha256)
                     start(copy, "prepare", copy.raw)
+                elif stored and not keep_proxy and job.clip_dir is not None:
+                    # A waiting copy reuses the folder, so only the last one deletes it.
+                    if warning := _delete_proxy(job.clip_dir):
+                        progress.event(warning)
             status()
     finally:
         progress.close()
@@ -451,6 +475,7 @@ def ingest(folder: str, limit: int | None = None) -> int:
             settings["prepare_workers"],
             settings["embed_workers"],
             settings.get("status_interval", 30),
+            settings.get("keep_proxy", False),
         )
         print(f"Finished: {len(todo) - failed} added, {failed} failed")
         return failed
@@ -467,7 +492,9 @@ def ingest_file(path: str | Path) -> bool:
     source = Path(path).resolve()
     if not source.is_file():
         raise FileNotFoundError(f"No such file: {source}")
-    model = _load_config()["models"]["embed_model"]
+    config = _load_config()
+    model = config["models"]["embed_model"]
+    keep_proxy = config["script"]["ingest"].get("keep_proxy", False)
 
     sha256 = _hash_file(source)
     handle = f"local:{sha256}"
@@ -500,8 +527,11 @@ def ingest_file(path: str | Path) -> bool:
         summary = f"done in {_fmt_time(wall)}"
         if job.duration and not job.is_image:
             summary += f" ({_describe(job)}, {_fmt_speed(job.duration, wall)})"
-        print(f"{source}: {summary}, {len(segments)} segments from {clip_dir}")
+        print(f"{source}: {summary}, {len(segments)} segments"
+              + (f" from {clip_dir}" if keep_proxy else ""))
         print(f"  {_stage_report(job)}")
+        if not keep_proxy and (warning := _delete_proxy(clip_dir)):
+            print(warning)
         return True
     finally:
         conn.close()
