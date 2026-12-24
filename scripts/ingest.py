@@ -12,6 +12,11 @@ place, not copied, and needs no MEGA sign-in.
 
 Safe to stop and rerun: finished videos are skipped and failed ones are retried last.
 
+While it runs it reports each stage as a video enters it, then how long each stage took and
+its speed as a multiple of realtime (seconds of video handled per second of work). In a
+terminal a status line at the bottom refreshes every second; when output goes to a file the
+status is printed every script.ingest.status_interval seconds instead.
+
 Usage:
   python scripts/ingest.py /Videos --limit 5
   python scripts/ingest.py --file clip.mp4
@@ -21,8 +26,11 @@ import argparse
 import hashlib
 import importlib
 import json
+import shutil
 import sys
-from collections import deque
+import time
+from collections import Counter, deque
+from collections.abc import Callable
 from concurrent.futures import (
     FIRST_COMPLETED,
     BrokenExecutor,
@@ -32,10 +40,10 @@ from concurrent.futures import (
     ThreadPoolExecutor,
     wait,
 )
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from sqlite3 import Connection
-from typing import Any
+from typing import Any, TypeVar
 
 import numpy as np
 import yaml
@@ -45,6 +53,11 @@ sys.path.insert(0, str(ROOT))  # so vsearch imports when run as a script
 
 from vsearch import db  # noqa: E402
 
+T = TypeVar("T")
+
+STAGES = ("download", "prepare", "embed")
+STAGE_VERBS = {"download": "downloading", "prepare": "preparing", "embed": "embedding"}
+
 
 @dataclass
 class Job:
@@ -53,11 +66,127 @@ class Job:
     stage: str = "download"  # then "prepare", then "embed"
     raw: Path | None = None
     sha256: str = ""
+    started: float = 0.0  # perf_counter when its download was submitted
+    size: int = 0  # bytes of the raw file
+    duration: float | None = None  # seconds of video, known after "prepare"
+    is_image: bool = False
+    times: dict[str, float] = field(default_factory=dict)  # work seconds per stage
 
 
 def _load_config() -> dict[str, Any]:
     with open(ROOT / "config.yaml", encoding="utf-8") as f:
         return yaml.safe_load(f)
+
+
+# ---- timing and reporting -----------------------------------------------------------
+
+
+def _timed(step: Callable[..., T], *args: Any) -> tuple[float, T]:
+    """Run step in the worker and return how long it took there (excludes queue wait)."""
+    began = time.perf_counter()
+    result = step(*args)
+    return time.perf_counter() - began, result
+
+
+def _fmt_time(seconds: float) -> str:
+    if seconds < 60:
+        return f"{seconds:.1f}s"
+    minutes, secs = divmod(int(seconds), 60)
+    if minutes < 60:
+        return f"{minutes}m{secs:02d}s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h{minutes:02d}m"
+
+
+def _fmt_size(size: float) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    raise AssertionError  # unreachable
+
+
+def _fmt_speed(media_seconds: float, work_seconds: float) -> str:
+    """Speed as a multiple of realtime, e.g. '4.2x realtime'."""
+    if work_seconds <= 0:
+        return "instant"
+    return f"{media_seconds / work_seconds:.1f}x realtime"
+
+
+def _media_info(clip_dir: Path) -> tuple[float, bool]:
+    """Return (seconds of video, is_image) from the clips.json step 02 wrote."""
+    manifest = json.loads((clip_dir / "clips.json").read_text(encoding="utf-8"))
+    clips = manifest["clips"]
+    return (clips[-1]["end"] if clips else 0.0), manifest.get("is_image", False)
+
+
+def _describe(job: Job) -> str:
+    if job.is_image:
+        return "photo"
+    if job.duration is not None:
+        return f"{_fmt_time(job.duration)} of video"
+    return _fmt_size(job.size) if job.size else ""
+
+
+def _stage_report(job: Job) -> str:
+    """One stage per part, e.g. 'download 4.1s (52.3 MB/s), prepare 1m10s (10.7x realtime)'."""
+    parts = []
+    for stage in STAGES:
+        if stage not in job.times:
+            continue
+        took = job.times[stage]
+        if stage == "download":
+            speed = f"{_fmt_size(job.size / took)}/s" if took > 0.05 and job.size else "cached"
+        elif job.is_image or not job.duration:
+            speed = ""
+        else:
+            speed = _fmt_speed(job.duration, took)
+        parts.append(f"{stage} {_fmt_time(took)}" + (f" ({speed})" if speed else ""))
+    return ", ".join(parts)
+
+
+class Progress:
+    """Prints events, and keeps a status line.
+
+    In a terminal the status line sits at the bottom and is redrawn in place; otherwise
+    (output piped to a file) it is printed as a normal line every `interval` seconds.
+    """
+
+    def __init__(self, interval: float) -> None:
+        self.live = sys.stdout.isatty()
+        self.interval = interval
+        self.began = time.perf_counter()
+        self._last_printed = self.began
+        self._drawn = False
+
+    def elapsed(self) -> float:
+        return time.perf_counter() - self.began
+
+    def _clear(self) -> None:
+        if self._drawn:
+            width = shutil.get_terminal_size().columns
+            sys.stdout.write("\r" + " " * (width - 1) + "\r")
+            self._drawn = False
+
+    def event(self, message: str) -> None:
+        self._clear()
+        print(message, flush=True)
+
+    def status(self, text: str) -> None:
+        text = f"[{_fmt_time(self.elapsed())}] {text}"
+        if self.live:
+            width = shutil.get_terminal_size().columns
+            if len(text) > width - 1:
+                text = text[: width - 4] + "..."
+            sys.stdout.write("\r" + text.ljust(width - 1))
+            sys.stdout.flush()
+            self._drawn = True
+        elif time.perf_counter() - self._last_printed >= self.interval:
+            self._last_printed = time.perf_counter()
+            print(text, flush=True)
+
+    def close(self) -> None:
+        self._clear()
 
 
 # The steps are imported inside these functions so that each process only loads the
@@ -129,7 +258,12 @@ def _load_segments(clip_dir: Path, embeddings: Path) -> list[db.Segment]:
 
 
 def _process(
-    conn: Connection, todo: dict[str, str], model: str, prepare_workers: int, embed_workers: int
+    conn: Connection,
+    todo: dict[str, str],
+    model: str,
+    prepare_workers: int,
+    embed_workers: int,
+    status_interval: float,
 ) -> int:
     """Run every video in todo ({handle: path}) through the steps; return how many failed.
 
@@ -143,17 +277,54 @@ def _process(
     busy: set[str] = set()
     parked: list[Job] = []
     finished = failed = 0
+    total = len(todo)
+    width = len(str(total))
+
+    # Totals over the videos that finished, for the speed figures and the summary.
+    media_done = 0.0  # seconds of video stored
+    bytes_done = 0
+    stage_work: Counter[str] = Counter()  # work seconds per stage, videos only
+    stage_media: Counter[str] = Counter()  # seconds of video per stage
+    photos = 0
+
+    progress = Progress(status_interval)
 
     pools: dict[str, Executor] = {
         "download": ThreadPoolExecutor(1),
         "prepare": ProcessPoolExecutor(prepare_workers),
         "embed": ProcessPoolExecutor(embed_workers),
     }
+    pools_size = {"download": 1, "prepare": prepare_workers, "embed": embed_workers}
+
+    def tag() -> str:
+        return f"[{finished:>{width}}/{total}]"
 
     def start(job: Job, stage: str, *args: Any) -> None:
         job.stage = stage
+        if stage == "download":
+            job.started = time.perf_counter()
         step = {"download": _download, "prepare": _prepare, "embed": _embed}[stage]
-        running[pools[stage].submit(step, *args)] = job
+        running[pools[stage].submit(_timed, step, *args)] = job
+        about = _describe(job)
+        suffix = f" ({about})" if about else ""
+        progress.event(f"{tag()} {STAGE_VERBS[stage]:<11} {job.path}{suffix}")
+
+    def status() -> None:
+        counts = Counter(job.stage for job in running.values())
+        stages = " | ".join(
+            f"{stage} {counts[stage]}/{pools_size[stage]}" for stage in STAGES
+        )
+        extra = f" | waiting {len(parked)}" if parked else ""
+        line = f"{finished}/{total} done"
+        if failed:
+            line += f" ({failed} failed)"
+        line += f" | {stages}{extra} | queued {len(queue)}"
+        elapsed = progress.elapsed()
+        if media_done:
+            line += f" | {_fmt_time(media_done)} of video, {_fmt_speed(media_done, elapsed)}"
+        if 0 < finished < total:
+            line += f" | ETA {_fmt_time(elapsed / finished * (total - finished))}"
+        progress.status(line)
 
     try:
         while queue or running:
@@ -161,21 +332,28 @@ def _process(
                 job = queue.popleft()
                 start(job, "download", job.path, job.handle)
 
-            # The timeout keeps Ctrl+C responsive on Windows.
+            # The timeout keeps Ctrl+C responsive on Windows, and refreshes the status.
             done, _ = wait(running, timeout=1, return_when=FIRST_COMPLETED)
             for future in done:
                 job = running.pop(future)
                 try:
-                    result = future.result()
+                    took, result = future.result()
+                    job.times[job.stage] = took
                     if job.stage == "download":
                         job.raw, job.sha256 = result
+                        job.size = job.raw.stat().st_size
                         if job.sha256 in busy:
                             parked.append(job)
+                            progress.event(
+                                f"{tag()} {'waiting':<11} {job.path} "
+                                "(same file as one already running)"
+                            )
                         else:
                             busy.add(job.sha256)
                             start(job, "prepare", job.raw)
                         continue
                     if job.stage == "prepare":
+                        job.duration, job.is_image = _media_info(result)
                         start(job, "embed", result)
                         continue
                     db.save_video(conn, job.handle, job.sha256, model, result)
@@ -192,16 +370,53 @@ def _process(
                     failed += 1
 
                 finished += 1
-                print(f"[{finished}/{len(todo)}] {job.path}: {outcome}", flush=True)
+                wall = time.perf_counter() - job.started
+                if outcome == "done":
+                    bytes_done += job.size
+                    if job.is_image:
+                        photos += 1
+                    elif job.duration:
+                        media_done += job.duration
+                        for stage, took in job.times.items():
+                            stage_work[stage] += took
+                            stage_media[stage] += job.duration
+                    summary = f"done in {_fmt_time(wall)}"
+                    if job.duration and not job.is_image:
+                        summary += f" ({_describe(job)}, {_fmt_speed(job.duration, wall)} overall)"
+                    outcome = f"{summary}\n{' ' * (len(tag()) + 1)}{_stage_report(job)}"
+                progress.event(f"{tag()} {job.path}: {outcome}")
                 busy.discard(job.sha256)
                 copy = next((j for j in parked if j.sha256 == job.sha256), None)
                 if copy is not None:
                     parked.remove(copy)
                     busy.add(copy.sha256)
                     start(copy, "prepare", copy.raw)
+            status()
     finally:
+        progress.close()
         for pool in pools.values():
             pool.shutdown(cancel_futures=True)
+
+    elapsed = progress.elapsed()
+    print(
+        f"\nTook {_fmt_time(elapsed)} for {finished} files "
+        f"({_fmt_size(bytes_done)} of source media)"
+    )
+    if media_done:
+        print(
+            f"  {_fmt_time(media_done)} of video at {_fmt_speed(media_done, elapsed)} overall"
+            + (f", plus {photos} photos" if photos else "")
+        )
+        for stage in STAGES:
+            if stage_work[stage]:
+                # Per worker: how fast one worker gets through video in this stage.
+                print(
+                    f"  {stage:<8} {_fmt_time(stage_work[stage]):>7} of work, "
+                    f"{_fmt_speed(stage_media[stage], stage_work[stage])} per worker "
+                    f"x {pools_size[stage]} worker(s)"
+                )
+    elif photos:
+        print(f"  {photos} photos")
     return failed
 
 
@@ -210,7 +425,10 @@ def ingest(folder: str, limit: int | None = None) -> int:
     config = _load_config()
     settings = config["script"]["ingest"]
 
+    print(f"Listing {folder} on MEGA...", flush=True)
+    began = time.perf_counter()
     media = importlib.import_module("01_sync_mega").list_media(folder)
+    print(f"Found {len(media)} files in {_fmt_time(time.perf_counter() - began)}")
     conn = db.connect()
     try:
         db.add_files(conn, media)
@@ -221,7 +439,8 @@ def ingest(folder: str, limit: int | None = None) -> int:
         todo = {h: media[h] for h in unfinished[:limit]}
         print(
             f"{len(media)} files in {folder}: {len(media) - len(unfinished)} already "
-            f"done, processing {len(todo)}"
+            f"done, processing {len(todo)} with {settings['prepare_workers']} prepare "
+            f"and {settings['embed_workers']} embed worker(s)"
         )
         if not todo:
             return 0
@@ -231,6 +450,7 @@ def ingest(folder: str, limit: int | None = None) -> int:
             config["models"]["embed_model"],
             settings["prepare_workers"],
             settings["embed_workers"],
+            settings.get("status_interval", 30),
         )
         print(f"Finished: {len(todo) - failed} added, {failed} failed")
         return failed
@@ -258,21 +478,30 @@ def ingest_file(path: str | Path) -> bool:
             print(f"{source}: already done")
             return True
 
-        stage = "prepare"
+        job = Job(handle, str(source), size=source.stat().st_size, sha256=sha256)
+        began = time.perf_counter()
         try:
-            print(f"{source}: preparing", flush=True)
-            clip_dir = _prepare(source)
-            stage = "embed"
-            print(f"{source}: embedding", flush=True)
-            segments = _embed(clip_dir)
+            job.stage = "prepare"
+            print(f"{source}: preparing ({_describe(job)})", flush=True)
+            job.times["prepare"], clip_dir = _timed(_prepare, source)
+            job.duration, job.is_image = _media_info(clip_dir)
+            job.stage = "embed"
+            print(f"{source}: embedding ({_describe(job)})", flush=True)
+            job.times["embed"], segments = _timed(_embed, clip_dir)
         except Exception as e:
             error = f"{type(e).__name__}: {e}"
-            db.mark_failed(conn, handle, f"{stage}: {error}")
-            print(f"{source}: FAILED ({stage}): {error}")
+            db.mark_failed(conn, handle, f"{job.stage}: {error}")
+            print(f"{source}: FAILED ({job.stage}) after "
+                  f"{_fmt_time(time.perf_counter() - began)}: {error}")
             return False
 
         db.save_video(conn, handle, sha256, model, segments)
-        print(f"{source}: done, {len(segments)} segments from {clip_dir}")
+        wall = time.perf_counter() - began
+        summary = f"done in {_fmt_time(wall)}"
+        if job.duration and not job.is_image:
+            summary += f" ({_describe(job)}, {_fmt_speed(job.duration, wall)})"
+        print(f"{source}: {summary}, {len(segments)} segments from {clip_dir}")
+        print(f"  {_stage_report(job)}")
         return True
     finally:
         conn.close()

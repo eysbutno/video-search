@@ -34,6 +34,10 @@ script:
     prepare_workers: 2    # clips + Whisper
     embed_workers: 1      # Qwen embedder
 
+    # How often (seconds) to print the status line when output isn't a terminal (e.g. piped
+    # to a log file). In a terminal it refreshes in place every second.
+    status_interval: 30
+
 # fuzzy captions: text descriptions of a file or folder, blended into its clip and video embeddings
 captions:
   # Total share of the captions; the media keeps the rest. No caption = media only, a file or a
@@ -51,6 +55,6 @@ models:
     transcribe_model: turbo          # Whisper model name: tiny, base, small, medium, large, turbo
     # Whisper invents text ("Thank you.") over silence, music and noise. A segment is dropped if:
     no_speech_threshold: 0.6         # its no-speech probability is above this (turbo almost always reports 0), or
-    min_word_prob: 0.75              # its words' mean probability is below this (real speech ~0.93+, made-up text <=0.69 in tests)
+    min_word_prob: 0.80              # its words' mean probability is below this (real speech ~0.93+, made-up text <=0.69 in tests)
     embed_model: Qwen/Qwen3-VL-Embedding-2B
 
