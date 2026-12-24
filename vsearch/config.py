@@ -1,5 +1,6 @@
 """Read config.yaml, parsing it again only when it has changed."""
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -25,3 +26,8 @@ def load_config() -> dict[str, Any]:
         with open(PATH, encoding="utf-8") as f:
             cached = _cached = (version, yaml.safe_load(f))
     return cached[1]
+
+
+def resolve(path: str) -> Path:
+    """Return a path from the config: variables filled in, and relative to the repo root."""
+    return ROOT / os.path.expandvars(path)

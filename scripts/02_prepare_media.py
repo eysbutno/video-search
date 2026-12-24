@@ -30,6 +30,7 @@ from scenedetect import ContentDetector, detect
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # so vsearch imports when run as a script
 
+from vsearch.config import resolve  # noqa: E402
 from vsearch.images import is_image, load_image  # noqa: E402
 from vsearch.transcribe import transcribe  # noqa: E402
 
@@ -188,7 +189,7 @@ def prepare(path: str | Path) -> Path:
     config = _load_config()
     settings = config["proxy"]
     fps = settings["fps"]
-    source = ROOT / config["download"]["raw_dir"] / path
+    source = resolve(config["download"]["raw_dir"]) / path
     proxy_dir = ROOT / settings["proxy_dir"]
     if not source.is_file():
         raise FileNotFoundError(f"No such file: {source}")

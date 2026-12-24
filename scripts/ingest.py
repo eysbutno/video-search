@@ -10,7 +10,8 @@ Photos take the same route, but are only shrunk and embedded, and get a single s
 With --file, one video or photo already on disk goes through steps 02 and 03 only. It is read in
 place, not copied, and needs no MEGA sign-in.
 
-Once a file is stored, its proxy folder is deleted, unless script.ingest.keep_proxy is true.
+Once a file is stored, its proxy folder and the download are deleted, unless
+script.ingest.keep_proxy or keep_raw is true. Files given with --file are never deleted.
 
 Safe to stop and rerun: finished videos are skipped and failed ones are retried last.
 
@@ -224,6 +225,22 @@ def _delete_proxy(clip_dir: Path) -> str | None:
     return None
 
 
+def _delete_raw(raw: Path, handle: str) -> str | None:
+    """Delete one file's download from MEGA; return a warning if that didn't work."""
+    # Downloads are in a folder named after the handle; anything else isn't ours to delete.
+    if not handle.startswith("H:") or raw.parent.name != handle.removeprefix("H:"):
+        return f"warning: not deleting {raw}: it isn't in a download folder"
+    try:
+        raw.unlink(missing_ok=True)
+    except OSError as e:  # e.g. it is being watched in the web UI
+        return f"warning: could not delete download {raw}: {e}"
+    try:
+        raw.parent.rmdir()
+    except OSError:
+        pass  # something else is in there
+    return None
+
+
 def _embed(clip_dir: Path) -> list[db.Segment]:
     embeddings = importlib.import_module("03_embed_clips").embed_clips(clip_dir)
     return _load_segments(clip_dir, embeddings)
@@ -281,6 +298,7 @@ def _process(
     embed_workers: int,
     status_interval: float,
     keep_proxy: bool,
+    keep_raw: bool,
 ) -> int:
     """Run every video in todo ({handle: path}) through the steps; return how many failed.
 
@@ -405,6 +423,9 @@ def _process(
                         summary += f" ({_describe(job)}, {_fmt_speed(job.duration, wall)} overall)"
                     outcome = f"{summary}\n{' ' * (len(tag()) + 1)}{_stage_report(job)}"
                 progress.event(f"{tag()} {job.path}: {outcome}")
+                if stored and not keep_raw and job.raw is not None:
+                    if warning := _delete_raw(job.raw, job.handle):
+                        progress.event(warning)
                 busy.discard(job.sha256)
                 copy = next((j for j in parked if j.sha256 == job.sha256), None)
                 if copy is not None:
@@ -476,6 +497,7 @@ def ingest(folder: str, limit: int | None = None) -> int:
             settings["embed_workers"],
             settings.get("status_interval", 30),
             settings.get("keep_proxy", False),
+            settings.get("keep_raw", False),
         )
         print(f"Finished: {len(todo) - failed} added, {failed} failed")
         return failed

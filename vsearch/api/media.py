@@ -1,11 +1,12 @@
 """Find a segment's original file on disk and make browser-friendly versions of it."""
 
 import hashlib
+import os
 import threading
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from vsearch.config import load_config
+from vsearch.config import load_config, resolve
 
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -28,9 +29,21 @@ def raw_path(handle: str, mega_path: str) -> Path | None:
     if handle.startswith("local:"):
         path = Path(mega_path)
     else:
-        raw_dir = ROOT / _load_config()["script"]["download"]["raw_dir"]
+        raw_dir = resolve(_load_config()["script"]["download"]["raw_dir"])
         path = raw_dir / handle.removeprefix("H:") / PurePosixPath(mega_path).name
     return path if path.is_file() else None
+
+
+def raw_handles() -> set[str]:
+    """Return the MEGA handles that have a download folder; only these can have a raw_path.
+
+    Much quicker than asking raw_path about every file of a big folder.
+    """
+    raw_dir = resolve(_load_config()["script"]["download"]["raw_dir"])
+    try:
+        return {f"H:{name}" for name in os.listdir(raw_dir)}
+    except FileNotFoundError:
+        return set()
 
 
 # One lock per cache file: two requests making the same thumbnail at once would otherwise
@@ -45,7 +58,7 @@ def _lock(target: Path) -> threading.Lock:
 
 
 def _cache_dir() -> Path:
-    path = ROOT / _load_config()["app"]["thumb_dir"]
+    path = resolve(_load_config()["app"]["thumb_dir"])
     path.mkdir(parents=True, exist_ok=True)
     return path
 

@@ -12,7 +12,7 @@ import os
 import time
 
 # Run again with MEGAclient.exe after a failure, these do no harm. Nothing else is allowed.
-COMMANDS = ("ls", "preview", "thumbnail")
+COMMANDS = ("ls", "preview", "thumbnail", "whoami")
 
 BUSY_TIMEOUT = 5.0  # seconds to wait for the server to take another command
 MAX_LINE = 1000  # characters; the server reads up to 1023 at once

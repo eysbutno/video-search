@@ -16,6 +16,7 @@ Endpoints (all JSON unless noted):
 
   GET  /api/mega/ls?path         a MEGA folder: its subfolders and media files
   GET  /api/mega/thumb?handle&path   MEGA's preview of a file (file)
+  POST /api/mega/previews        get several ready in advance: {"files": [{"handle", "path"}]}
   POST /api/mega/fetch           start downloading a file: {"handle", "path", "size"?}
   GET  /api/mega/fetch?handle&path   how far that download is
   GET  /api/mega/media?handle&path   the file, once downloaded; videos are streamed until then
@@ -28,6 +29,7 @@ Endpoints (all JSON unless noted):
 
 import io
 import mimetypes
+import os
 import random
 import sqlite3
 import threading
@@ -39,7 +41,7 @@ from urllib.parse import urlencode
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
@@ -446,15 +448,20 @@ def index_status() -> dict[str, Any]:
 
 
 @app.get("/api/mega/ls")
-def mega_ls(path: str = "/") -> dict[str, Any]:
+def mega_ls(path: str = "/") -> JSONResponse:
     folder = db.normalize_folder("/" + path.strip("/"))
     try:
         folders, files = mega.list_folder(folder)
     except RuntimeError as e:
         raise HTTPException(502, str(e)) from e
 
-    media_files = [(f, mega.kind_of(f["name"])) for f in files if f["handle"]]
-    media_files = [(f, k) for f, k in media_files if k is not None]
+    # looked up once here, not per file: a folder can have thousands
+    kinds = mega.kinds()
+    on_disk = media.raw_handles()
+    can_stream = stream.enabled()
+
+    media_files = [(f, os.path.splitext(f["name"])[1].lower()) for f in files if f["handle"]]
+    media_files = [(f, ext) for f, ext in media_files if ext in kinds]
     handles = [f["handle"] for f, _ in media_files]
     with _connect() as conn:
         statuses = db.file_statuses(conn)
@@ -472,7 +479,9 @@ def mega_ls(path: str = "/") -> dict[str, Any]:
                 whole[row["mega_handle"]] = row
 
     items = []
-    for f, kind in media_files:
+    for f, ext in media_files:
+        kind = kinds[ext]
+        in_browser = ext in media.BROWSER_VIDEO
         handle, fpath = f["handle"], f["path"]
         seg = whole.get(handle)
         q = _mega_query(handle, fpath)
@@ -489,22 +498,23 @@ def mega_ls(path: str = "/") -> dict[str, Any]:
             "score": None,
             "transcript": (seg["transcript"] or "") if seg else "",
             "tags": sorted(tags.get(handle, ())),
-            "playable": kind == "image" or PurePosixPath(f["name"]).suffix.lower() in media.BROWSER_VIDEO,
+            "playable": kind == "image" or in_browser,
             "media_url": f"/api/mega/media?{q}",
             "thumb_url": f"/api/mega/thumb?{q}",
             "remote": True,
-            "local": media.raw_path(handle, fpath) is not None,
-            "stream": _streamable(f["name"]),
+            "local": handle in on_disk and media.raw_path(handle, fpath) is not None,
+            "stream": in_browser and can_stream,
             "status": statuses.get(handle),  # None (never seen), pending, done or failed
             "size": f.get("size"),
         })
-    return {
+    # a response, not a dict: FastAPI would first go through every value to convert it
+    return JSONResponse({
         "path": folder,
         "parent": None if folder == "/" else str(PurePosixPath(folder).parent),
         "folders": folders,
         "items": items,
         "other_files": len(files) - len(items),
-    }
+    })
 
 
 def _check(handle: str) -> None:
@@ -524,6 +534,24 @@ def mega_thumb(handle: str, path: str) -> FileResponse:
     if thumb is None:
         raise HTTPException(404, "MEGA has no preview of this file")
     return _jpeg(thumb)
+
+
+class PreviewFile(BaseModel):
+    handle: str
+    path: str = Field(min_length=1)
+
+
+class PreviewList(BaseModel):
+    files: list[PreviewFile] = Field(max_length=200)
+
+
+@app.post("/api/mega/previews", status_code=202)
+def mega_previews(req: PreviewList) -> dict[str, int]:
+    """Start fetching previews that will be needed soon, instead of any asked for before."""
+    for f in req.files:
+        _check(f.handle)
+    mega.previews.want([(f.handle, f.path) for f in req.files])
+    return {"files": len(req.files)}
 
 
 class Fetch(BaseModel):

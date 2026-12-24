@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # so vsearch imports when run as a script
 
 from vsearch import megapipe  # noqa: E402
-from vsearch.config import load_config  # noqa: E402
+from vsearch.config import load_config, resolve  # noqa: E402
 
 
 def _load_config() -> dict[str, Any]:
@@ -89,7 +89,7 @@ def _move(source: Path, target: Path) -> None:
 
 
 def _require_login(client: str) -> None:
-    result = _run_mega(client, "whoami")
+    result = _run_mega_fast(client, "whoami")
     if result.returncode != 0:
         raise RuntimeError(
             "Could not confirm a MEGA sign-in. Run `mega-login` first. "
@@ -173,18 +173,30 @@ def list_folder(folder: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]
     return sorted(folders, key=key), sorted(files, key=key)
 
 
+# exit codes for a file without a preview (MEGA's API_ENOENT), or no such file (MCMD_NOTFOUND)
+_NO_PREVIEW = (9, 53)
+
+
 def download_preview(path: str, target: Path) -> bool:
     """Save the preview MEGA stores for a file (or else its thumbnail) as target.
 
     MEGA makes these when a photo or video is uploaded from its apps, so nothing has to
-    be downloaded but a small JPEG. Returns False if the file has neither.
+    be downloaded but a small JPEG. Returns False if the file has neither. Raises
+    RuntimeError if MEGA couldn't be asked, which says nothing about whether it has one.
     """
     client = os.path.expandvars(_load_config()["download"]["mega_client"])
     target.parent.mkdir(parents=True, exist_ok=True)
     for command in ("preview", "thumbnail"):
         with _temp_dir(target.parent) as tmp:
             out = tmp / "preview.jpg"
-            result = _run_mega_fast(client, command, path, str(out))
+            for attempt in range(2):
+                result = _run_mega_fast(client, command, path, str(out))
+                # MEGAclient.exe drops the minus sign of the exit codes
+                if result.returncode == 0 or abs(result.returncode) in _NO_PREVIEW:
+                    break
+                if attempt:
+                    raise RuntimeError(f"MEGA {command} failed: {result.stdout.strip()}")
+                time.sleep(0.3)
             if result.returncode != 0:
                 continue
             # depending on the version, the JPEG is written to that path or into a folder there
@@ -227,7 +239,7 @@ def download(path: str, handle: str | None = None) -> Path:
     """
     config = _load_config()["download"]
     client = os.path.expandvars(config["mega_client"])
-    raw_dir = ROOT / config["raw_dir"]
+    raw_dir = resolve(config["raw_dir"])
     if handle is not None:
         raw_dir /= handle.removeprefix("H:")
 

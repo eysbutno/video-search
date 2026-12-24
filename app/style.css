@@ -1620,6 +1620,7 @@ input[type='range']::-moz-range-thumb {
   margin-inline: auto;
   max-width: min(100vw, calc(100dvh * 9 / 16 + 12rem));
   display: grid;
+  grid-template: 100% / 100%; /* or a tall video makes the row taller than the screen */
   place-items: center;
   cursor: pointer;
 }
@@ -1766,6 +1767,15 @@ input[type='range']::-moz-range-thumb {
 }
 .scrub:is(:hover, :focus-visible, .dragging) .scrub-time {
   opacity: 1;
+}
+
+/* right under the picture, instead of along the bottom of the screen */
+.scrub.under {
+  inset: auto;
+  height: 28px;
+}
+.scrub.under .scrub-line {
+  inset: 4px 0 auto 0;
 }
 
 /* shown while a video is held to fast-forward it */

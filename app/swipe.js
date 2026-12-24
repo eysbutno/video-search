@@ -3,6 +3,7 @@
 
 import { $, canOpen, ensureLocal, fill, fmtTime, h, icon, isLocal, loopClip, progressText, stopVideo } from './util.js'
 import { holdToFastForward, scrubber } from './player.js'
+import { warmPreviews } from './thumbs.js'
 
 const dlg = $('#swipe')
 const track = $('#swipe-track')
@@ -16,7 +17,10 @@ const mounted = new Map() // index -> {video, bar}
 let observer = null
 
 const SKIP = 5 // seconds the left and right arrow keys move
-const KEEP = 2 // slides either side of the current one that keep their media
+const KEEP_BEFORE = 1 // slides before and after the current one that keep their media;
+const KEEP_AFTER = 2 // each video can hold one of the browser's six connections
+const PHOTOS_AHEAD = 4 // photos after the current one to download from MEGA in advance
+const PREVIEWS_AHEAD = 15
 
 /**
  * Open at items[index]. hooks.items() returns the live list, so items added by more()
@@ -73,16 +77,48 @@ async function activate(index) {
   counter.textContent = `${index + 1} / ${items.length}`
 
   for (let i = 0; i < track.children.length; i++) {
-    const near = Math.abs(i - index) <= KEEP
+    const near = i >= index - KEEP_BEFORE && i <= index + KEEP_AFTER
     if (near && !mounted.has(i)) mount(i)
     if (!near && mounted.has(i)) unmount(i)
   }
   const cur = mounted.get(index)
   if (cur?.video) playActive(cur.video)
+  startNear()
+  warmPreviews(items.slice(index, index + PREVIEWS_AHEAD))
+  if (cur?.ready) loadAhead()
 
   // fetch the next page before running out
   if (index >= items.length - 3 && ctx.more) {
     if (await ctx.more()) appendSlides()
+  }
+}
+
+/** Start the slides next to the current one: they're the likeliest to be seen next. */
+function startNear() {
+  // the current one first: only a couple of files download at once
+  for (const i of [active, active + 1, active - 1]) {
+    const entry = mounted.get(i)
+    if (!entry) continue
+    entry.start?.()
+    entry.start = null
+    if (entry.video) entry.video.preload = 'auto'
+  }
+}
+
+/** Called once the current slide has what it needs, so this doesn't slow it down. */
+function loadAhead() {
+  // the video after the next one: just its header, which also gets MEGAcmd to open the file
+  const second = mounted.get(active + 2)
+  second?.start?.(true)
+  if (second) second.start = null
+
+  for (const item of ctx.items().slice(active + 1, active + 1 + PHOTOS_AHEAD)) {
+    if (item.kind !== 'image') continue
+    ensureLocal(item)
+      .then((ok) => {
+        if (ok && dlg.open) new Image().src = item.media_url // into the browser's cache
+      })
+      .catch(() => {}) // it says what's wrong when you get there
   }
 }
 
@@ -110,25 +146,47 @@ function mount(i) {
   const note = h('div', { class: 'slide-note', hidden: true })
   const tapIcon = h('div', { class: 'slide-tap', hidden: true }, icon('play', 'icon lg'))
 
-  const show = () => {
+  // under the picture, unless the caption or the buttons are in the way
+  const placeBar = () => {
+    if (!cap.isConnected) return
+    const top = slide.getBoundingClientRect().top
+    bar.place(box, Math.min(cap.firstChild.getBoundingClientRect().top, actions.getBoundingClientRect().top) - top)
+  }
+  entry.resizes = new ResizeObserver(placeBar)
+  entry.resizes.observe(box)
+
+  // the current slide goes first; what comes after it waits for this
+  const ready = () => {
+    entry.ready = true
+    if (i === active && mounted.get(i) === entry) loadAhead()
+  }
+
+  const show = (headerOnly = false) => {
     if (mounted.get(i) !== entry) return // scrolled far away meanwhile
     if (item.kind === 'image') {
       const img = h('img', { class: 'slide-full', src: item.media_url, alt: item.name })
-      img.addEventListener('load', () => poster.remove())
+      img.addEventListener('load', () => {
+        poster.remove()
+        ready()
+      })
+      img.addEventListener('error', ready)
       box.append(img)
       return
     }
     if (!item.playable) {
       note.textContent = `your browser can't play this ${item.name.split('.').pop()} file`
       note.hidden = false
+      ready()
       return
     }
-    const video = h('video', { class: 'slide-full', playsinline: true, preload: 'auto', loop: item.kind !== 'clip' })
+    const video = h('video', { class: 'slide-full', playsinline: true, preload: headerOnly ? 'metadata' : 'auto', loop: item.kind !== 'clip' })
     video.muted = muted
     loopClip(video, item)
     bar.attach(video)
+    for (const event of ['loadedmetadata', 'resize']) video.addEventListener(event, placeBar)
     video.addEventListener('play', () => (tapIcon.hidden = true))
     video.addEventListener('playing', () => poster.remove())
+    video.addEventListener('canplaythrough', ready, { once: true })
     video.addEventListener('error', () => {
       if (mounted.get(i) !== entry) return
       note.hidden = false
@@ -165,9 +223,8 @@ function mount(i) {
   if (isLocal(item)) show()
   else {
     // only stream or download the current slide and the next one, not everything nearby
-    const start = canOpen(item) ? show : download
-    if (Math.abs(i - active) <= 1) start()
-    else entry.start = start
+    // (loadAhead adds a little more once the current one is ready)
+    entry.start = canOpen(item) ? show : download
   }
 
   holdToFastForward(box)
@@ -226,20 +283,10 @@ function mount(i) {
 function unmount(i) {
   const entry = mounted.get(i)
   stopVideo(entry?.video)
+  entry?.resizes.disconnect()
   mounted.delete(i)
   track.children[i] && fill(track.children[i])
 }
-
-// the slide after the current one starts downloading too, once it's next in line
-track.addEventListener('scroll', () => {
-  for (const [i, entry] of mounted) {
-    if (entry.start && Math.abs(i - active) <= 1) {
-      const start = entry.start
-      entry.start = null
-      start()
-    }
-  }
-})
 
 function renderMute() {
   fill(muteBtn, icon(muted ? 'mute' : 'volume'))

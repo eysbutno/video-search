@@ -113,9 +113,11 @@ export async function ensureLocal(item, onProgress = () => {}) {
   if (isLocal(item)) return true
   const ref = { handle: item.handle, path: item.path }
   let st = await api('/api/mega/fetch', { json: { ...ref, size: item.size ?? null } })
+  let wait = 150 // a photo is often there in a moment; a video takes longer
   while (st.state === 'queued' || st.state === 'downloading') {
     onProgress(st)
-    await new Promise((r) => setTimeout(r, 700))
+    await new Promise((r) => setTimeout(r, wait))
+    wait = Math.min(700, wait * 1.3)
     st = await api(`/api/mega/fetch?${new URLSearchParams(ref)}`)
   }
   onProgress(st)

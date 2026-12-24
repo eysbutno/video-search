@@ -2,7 +2,9 @@
 script:
   # settings for download processing
   download:
-    raw_dir: data/raw  # relative to the repo root
+    # Where downloads go, both to ingest and to view in the web UI. Relative to the repo root,
+    # or anywhere else; variables like %TEMP% work.
+    raw_dir: "%TEMP%/vsearch/raw"
     mega_client: "%LOCALAPPDATA%/MEGAcmd/MEGAclient.exe"
     max_gbps: 35 
     max_connections: 5
@@ -38,6 +40,10 @@ script:
     # the database. false = delete it; failed files always keep theirs, so a retry can reuse it.
     keep_proxy: false
 
+    # Keep the file downloaded from MEGA after it is stored in the database. false = delete it;
+    # failed files keep theirs for a retry, and files ingested with --file are never deleted.
+    keep_raw: false
+
     # How often (seconds) to print the status line when output isn't a terminal (e.g. piped
     # to a log file). In a terminal it refreshes in place every second.
     status_interval: 30
@@ -65,14 +71,14 @@ models:
 # settings for the web UI (uvicorn vsearch.api.main:app)
 app:
   static_dir: app          # the front end, relative to the repo root
-  thumb_dir: data/thumbs   # cached thumbnails (and HEIC photos converted for the browser)
+  thumb_dir: "%TEMP%/vsearch/thumbs"  # cached thumbnails (and HEIC photos converted for the browser)
   thumb_size: 480          # longer side of a thumbnail, in pixels
   feed_page: 30            # tiles per page on the randomized home feed
   # play MEGA videos while they load, instead of downloading the whole file first
   stream:
     enabled: true
     idle_minutes: 10       # MEGAcmd stops serving a file this long after it was last watched
-    state_path: data/streams.json  # files MEGAcmd is serving, to clean up after a crash
+    state_path: "%TEMP%/vsearch/streams.json"  # files MEGAcmd is serving, to clean up after a crash
   # starting values for the settings panel; each browser keeps its own changes
   defaults:
     k: 100                 # nearest segments to fetch from FAISS

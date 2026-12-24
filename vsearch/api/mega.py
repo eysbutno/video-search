@@ -7,13 +7,14 @@ ingest.py uses, so a file opened here doesn't need downloading again when it is 
 import re
 import threading
 import time
+from collections import deque
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 
 from vsearch.api import media
 from vsearch.api.scripts import load
-from vsearch.config import load_config
+from vsearch.config import load_config, resolve
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -31,15 +32,18 @@ def check_handle(handle: str) -> str:
     return handle
 
 
+def kinds() -> dict[str, str]:
+    """Return {extension, with its dot: 'video' or 'image'} for the files the pipeline takes."""
+    ingest = _load_config()["script"]["ingest"]
+    return {
+        **{f".{e.lower()}": "image" for e in ingest["image_extensions"]},
+        **{f".{e.lower()}": "video" for e in ingest["video_extensions"]},
+    }
+
+
 def kind_of(name: str) -> str | None:
     """'video', 'image', or None for files the pipeline doesn't take."""
-    ingest = _load_config()["script"]["ingest"]
-    ext = PurePosixPath(name).suffix.lower().removeprefix(".")
-    if ext in {e.lower() for e in ingest["video_extensions"]}:
-        return "video"
-    if ext in {e.lower() for e in ingest["image_extensions"]}:
-        return "image"
-    return None
+    return kinds().get(PurePosixPath(name).suffix.lower())
 
 
 def list_folder(folder: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -50,7 +54,10 @@ def list_folder(folder: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]
 
 _preview_locks: dict[str, threading.Lock] = {}
 _preview_guard = threading.Lock()
-_preview_slots = threading.Semaphore(4)  # MEGAcmd calls at once, so a big folder doesn't swamp it
+# MEGAcmd calls at once. Each preview takes a round trip to MEGA of up to half a second, but
+# MEGAcmd fetches all those waiting in one request, so many at once take hardly longer than one.
+PREVIEW_WORKERS = 16
+_preview_slots = threading.Semaphore(PREVIEW_WORKERS + 4)  # some for tiles that ask by themselves
 
 
 def preview(handle: str, path: str) -> Path | None:
@@ -60,7 +67,7 @@ def preview(handle: str, path: str) -> Path | None:
     too (as an empty file), so a folder of files without previews isn't asked about again.
     """
     check_handle(handle)
-    cache_dir = ROOT / _load_config()["app"]["thumb_dir"] / "mega"
+    cache_dir = resolve(_load_config()["app"]["thumb_dir"]) / "mega"
     target = cache_dir / f"{handle.removeprefix('H:')}.jpg"
     miss = target.with_suffix(".none")
 
@@ -86,6 +93,44 @@ def preview(handle: str, path: str) -> Path | None:
         return None
 
 
+class Previews:
+    """Fetches previews in the background, so that they are cached by the time the UI asks."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._waiting: deque[tuple[str, str]] = deque()
+        self._workers = 0
+
+    def want(self, files: list[tuple[str, str]]) -> None:
+        """Fetch the previews of these (handle, path), in this order.
+
+        Replaces what was asked for before and hasn't been started: after a scroll, the
+        tiles that were passed don't matter any more.
+        """
+        with self._lock:
+            self._waiting = deque(files)
+            new = min(PREVIEW_WORKERS - self._workers, len(files))
+            self._workers += new
+        for _ in range(new):
+            threading.Thread(target=self._work, daemon=True).start()
+
+    def _work(self) -> None:
+        while True:
+            with self._lock:
+                if not self._waiting:
+                    self._workers -= 1
+                    return
+                handle, path = self._waiting.popleft()
+            try:
+                if media.raw_path(handle, path) is None:  # else it's made when asked for
+                    preview(handle, path)
+            except Exception:
+                pass  # the tile asks again itself, and gets the error
+
+
+previews = Previews()
+
+
 # ---- downloads -----------------------------------------------------------------------
 
 
@@ -96,7 +141,7 @@ class Downloads:
         self._jobs: dict[str, dict[str, Any]] = {}
 
     def _raw_dir(self, handle: str) -> Path:
-        return ROOT / _load_config()["script"]["download"]["raw_dir"] / handle.removeprefix("H:")
+        return resolve(_load_config()["script"]["download"]["raw_dir"]) / handle.removeprefix("H:")
 
     def start(self, handle: str, path: str, size: int | None = None) -> dict[str, Any]:
         check_handle(handle)

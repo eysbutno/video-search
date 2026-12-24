@@ -21,7 +21,7 @@ from urllib.parse import quote, urlsplit
 
 
 from vsearch.api.scripts import load
-from vsearch.config import load_config
+from vsearch.config import load_config, resolve
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -79,7 +79,7 @@ class Streams:
                     self._unserve(handle)
 
     def _state_path(self) -> Path:
-        return ROOT / _config()["state_path"]
+        return resolve(_config()["state_path"])
 
     def _leftovers(self) -> list[str]:
         try:

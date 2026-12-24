@@ -4,6 +4,7 @@ import { fmtTime, h } from './util.js'
 
 const HOLD_MS = 350 // a shorter press is a normal tap
 const FAST = 2
+const UNDER_HEIGHT = 28 // px; the bar and the area to grab it by, as in .scrub.under
 const MOVED = 10 // px; further than this before the hold starts and it's a scroll or a drag
 
 /**
@@ -68,7 +69,8 @@ export function holdToFastForward(el, ignoreBottom = 0) {
 
 /**
  * A progress bar to drag or tap, covering just the clip if the item is one.
- * Returns {el, attach(video), seekBy(seconds)}; it stays hidden until a video is attached.
+ * Returns {el, attach(video), seekBy(seconds), place(box, floor)}; it stays hidden until a
+ * video has loaded enough to know its length and shape.
  */
 export function scrubber(item) {
   const buffered = h('span', { class: 'scrub-buffered' })
@@ -155,7 +157,8 @@ export function scrubber(item) {
     attach(v) {
       video = v
       pending = null
-      el.hidden = false
+      el.hidden = true
+      v.addEventListener('loadedmetadata', () => (el.hidden = false))
       for (const event of ['timeupdate', 'progress', 'loadedmetadata']) v.addEventListener(event, draw)
       v.addEventListener('seeked', () => {
         if (pending != null) seek(pending)
@@ -164,6 +167,21 @@ export function scrubber(item) {
     },
     seekBy(seconds) {
       if (length()) seek((pending ?? video.currentTime) + seconds)
+    },
+    /**
+     * Put it right under the picture, which is letterboxed inside `box`, and as wide. If that
+     * would run into what starts at `floor` (px from the top), it goes along the bottom instead.
+     */
+    place(box, floor) {
+      if (!video?.videoWidth || !box.clientWidth) return
+      const scale = Math.min(box.clientWidth / video.videoWidth, box.clientHeight / video.videoHeight)
+      const width = video.videoWidth * scale
+      const bottom = (box.clientHeight + video.videoHeight * scale) / 2
+      const under = bottom + UNDER_HEIGHT <= floor
+      el.classList.toggle('under', under)
+      el.style.top = under ? `${bottom}px` : ''
+      el.style.left = `${box.offsetLeft + (box.clientWidth - width) / 2}px`
+      el.style.width = `${width}px`
     },
   }
 }

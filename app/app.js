@@ -141,7 +141,7 @@ function tile(item, index) {
   )
   img.addEventListener('load', () => img.classList.add('loaded'))
   img.addEventListener('error', () => el.classList.add('broken'))
-  lazyThumb(img, item.thumb_url)
+  lazyThumb(img, item)
 
   // hover preview: play the clip muted, like the explore page does (only if it's on disk)
   if (item.kind !== 'image' && item.playable && isLocal(item)) {
@@ -509,18 +509,22 @@ function rerun() {
 }
 
 // infinite scroll
-new IntersectionObserver(
-  (entries) => {
+const endObserver = new IntersectionObserver(
+  async (entries) => {
     if (!entries[0].isIntersecting) return
     if (state.rendered < state.items.length) {
       renderMore()
       renderStatus()
-    } else if (state.mode === 'home') {
-      loadFeed()
+    } else if (state.mode !== 'home' || !(await loadFeed())) {
+      return
     }
+    // it only reports changes, so ask again in case one page wasn't enough
+    endObserver.unobserve($('#sentinel'))
+    endObserver.observe($('#sentinel'))
   },
-  { rootMargin: '900px 0px' },
-).observe($('#sentinel'))
+  { rootMargin: '2500px 0px' }, // well ahead, so there is time to get the thumbnails
+)
+endObserver.observe($('#sentinel'))
 
 // ---- search drawer ----------------------------------------------------------------
 
