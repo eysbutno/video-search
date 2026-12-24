@@ -72,6 +72,13 @@ models:
 app:
   static_dir: app          # the front end, relative to the repo root
   thumb_dir: "%TEMP%/vsearch/thumbs"  # cached thumbnails (and HEIC photos converted for the browser)
+  # How many of the last used files to keep; the rest are deleted. Images and videos are the
+  # originals downloaded to view them (or left by a failed ingest), and aren't limited if
+  # script.ingest.keep_raw is true.
+  cache:
+    thumbnails: 1000       # keep this above MAX_WARM + MAX_LATER in app/thumbs.js
+    images: 300
+    videos: 5
   thumb_size: 480          # longer side of a thumbnail, in pixels
   feed_page: 30            # tiles per page on the randomized home feed
   # play MEGA videos while they load, instead of downloading the whole file first

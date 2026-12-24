@@ -169,7 +169,14 @@ function mount(i) {
         poster.remove()
         ready()
       })
-      img.addEventListener('error', ready)
+      img.addEventListener('error', () => {
+        ready()
+        if (!item.remote || entry.retried) return
+        entry.retried = true // the server only keeps the last few hundred; get it again
+        item.local = false
+        img.remove()
+        download()
+      })
       box.append(img)
       return
     }

@@ -47,7 +47,7 @@ from pydantic import BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
 from vsearch import db
-from vsearch.api import importer, media, mega, stream
+from vsearch.api import cache, importer, media, mega, stream
 from vsearch.api.scripts import load
 from vsearch.config import load_config
 
@@ -58,7 +58,9 @@ MAX_UPLOAD = 50 * 1024 * 1024
 @asynccontextmanager
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     stream.streams.start()
+    cache.pruner.start()
     yield
+    cache.pruner.close()
     await run_in_threadpool(stream.streams.close)
 
 
@@ -260,8 +262,11 @@ def _segment(segment_id: int) -> dict[str, Any]:
 
 
 def _serve(source: Path, is_image: bool) -> FileResponse:
+    cache.mark_used(source)
     if is_image:
         source = media.browser_image(source)
+        cache.mark_used(source)
+    cache.pruner.changed()
     # FileResponse handles Range requests, so the browser can seek in videos
     return FileResponse(source, headers={"Cache-Control": "private, max-age=3600"})
 
@@ -294,6 +299,8 @@ def _stream(handle: str, name: str, request: Request) -> StreamingResponse:
 
 
 def _jpeg(path: Path) -> FileResponse:
+    cache.mark_used(path)
+    cache.pruner.changed()
     return FileResponse(path, media_type="image/jpeg",
                         headers={"Cache-Control": "private, max-age=86400"})
 
@@ -543,14 +550,21 @@ class PreviewFile(BaseModel):
 
 class PreviewList(BaseModel):
     files: list[PreviewFile] = Field(max_length=200)
+    later: list[PreviewFile] | None = Field(default=None, max_length=2000)
 
 
 @app.post("/api/mega/previews", status_code=202)
 def mega_previews(req: PreviewList) -> dict[str, int]:
-    """Start fetching previews that will be needed soon, instead of any asked for before."""
-    for f in req.files:
+    """Start fetching previews that will be needed soon, instead of any asked for before.
+
+    Those in `later` are fetched when there is nothing else to do.
+    """
+    for f in [*req.files, *(req.later or [])]:
         _check(f.handle)
-    mega.previews.want([(f.handle, f.path) for f in req.files])
+    mega.previews.want(
+        [(f.handle, f.path) for f in req.files],
+        None if req.later is None else [(f.handle, f.path) for f in req.later],
+    )
     return {"files": len(req.files)}
 
 

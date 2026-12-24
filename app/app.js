@@ -5,7 +5,7 @@
 import { metaEditor } from './meta.js'
 import { holdToFastForward } from './player.js'
 import { openSwipe, pauseSwipe, swipeOpen } from './swipe.js'
-import { lazyThumb } from './thumbs.js'
+import { lazyThumb, setThumbList } from './thumbs.js'
 import {
   $,
   $$,
@@ -98,8 +98,10 @@ function renderMore(count = PAGE) {
     block.append(tile(state.items[i], i))
     fixBlock(block)
   }
+  const added = end > state.rendered
   state.rendered = end
   $('#swipe-fab').hidden = !state.items.length
+  if (added) watchEnd()
 }
 
 function kindLabel(item) {
@@ -141,7 +143,7 @@ function tile(item, index) {
   )
   img.addEventListener('load', () => img.classList.add('loaded'))
   img.addEventListener('error', () => el.classList.add('broken'))
-  lazyThumb(img, item)
+  lazyThumb(img, item, index)
 
   // hover preview: play the clip muted, like the explore page does (only if it's on disk)
   if (item.kind !== 'image' && item.playable && isLocal(item)) {
@@ -509,22 +511,28 @@ function rerun() {
 }
 
 // infinite scroll
+setThumbList(() => state.items)
+
 const endObserver = new IntersectionObserver(
-  async (entries) => {
-    if (!entries[0].isIntersecting) return
+  (entries) => {
+    if (!entries.at(-1).isIntersecting) return
     if (state.rendered < state.items.length) {
       renderMore()
       renderStatus()
-    } else if (state.mode !== 'home' || !(await loadFeed())) {
-      return
+    } else if (state.mode === 'home') {
+      loadFeed()
     }
-    // it only reports changes, so ask again in case one page wasn't enough
-    endObserver.unobserve($('#sentinel'))
-    endObserver.observe($('#sentinel'))
   },
   { rootMargin: '2500px 0px' }, // well ahead, so there is time to get the thumbnails
 )
-endObserver.observe($('#sentinel'))
+
+/** Check whether the end of the list is still near. The observer only reports changes, so without
+ * this it would stay silent if the tiles just added weren't enough to push the end away. */
+function watchEnd() {
+  endObserver.unobserve($('#sentinel'))
+  endObserver.observe($('#sentinel'))
+}
+watchEnd()
 
 // ---- search drawer ----------------------------------------------------------------
 
@@ -680,7 +688,13 @@ function stopViewerMedia() {
 
 function showViewerMedia(item, box, onDownload) {
   if (item.kind === 'image') {
-    fill(box, h('img', { src: item.media_url, alt: item.name }))
+    const img = h('img', { src: item.media_url, alt: item.name })
+    img.addEventListener('error', () => {
+      if (!item.remote || !onDownload || !img.isConnected) return
+      item.local = false // the server only keeps the last few hundred; get it again
+      onDownload()
+    })
+    fill(box, img)
     return () => {}
   }
   const video = h('video', { controls: true, playsinline: true, autoplay: true, poster: item.thumb_url })

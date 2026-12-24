@@ -6,15 +6,21 @@
 //
 // MEGA's previews take a good part of a second each, but many can be fetched at once. The
 // browser only makes six requests at a time, so the server is told in one go which ones will
-// be needed (warmPreviews), and has most of them ready by the time an image asks.
+// be needed (warmPreviews), and has most of them ready by the time an image asks. When it has
+// nothing more urgent to do, it goes on with the rest of the list.
 
 import { isLocal } from './util.js'
 
 const MAX_LOADING = 4 // leaves connections for opening files
 const AHEAD = 2500 // px around the screen to have the server fetch previews for
 const MAX_WARM = 100 // previews to ask for at once
+const MAX_LATER = 500 // how many more to get after those; about 40 MB
+const LATER_STEP = 250 // ask for others once this many tiles away from where that started
 
 const items = new WeakMap() // img -> its item
+const places = new WeakMap() // img -> its index in the list
+let currentList = () => []
+let later = { list: null, from: 0 } // what the server was last given to go on with
 const wanted = new Set() // in or near view, and not started yet
 const ahead = new Set() // within AHEAD, and not loaded yet
 let loading = 0
@@ -42,31 +48,56 @@ const aheadObserver = new IntersectionObserver(
     }
     if (!more) return
     clearTimeout(warmTimer)
-    warmTimer = setTimeout(() => warmPreviews(byDistance(ahead).map((img) => items.get(img))), 40)
+    warmTimer = setTimeout(warmAhead, 40)
   },
   { rootMargin: `${AHEAD}px 0px` },
 )
 
-/** Show item's thumbnail in img once it is in view and it's its turn. */
-export function lazyThumb(img, item) {
+/** Say where to find the list that the tiles are showing: get() returns its items. */
+export function setThumbList(get) {
+  currentList = get
+}
+
+/** Show the thumbnail of item, which is at index in the list, in img once it's in view and its turn. */
+export function lazyThumb(img, item, index) {
   items.set(img, item)
+  places.set(img, index)
   observer.observe(img)
   if (fromMega(item)) aheadObserver.observe(img)
 }
 
 const fromMega = (item) => item.remote && !isLocal(item)
 
-/** Have the server fetch these items' previews from MEGA, in this order, instead of any it was asked for before. */
-export function warmPreviews(list) {
-  const files = list
-    .filter(fromMega)
-    .slice(0, MAX_WARM)
-    .map(({ handle, path }) => ({ handle, path }))
+function warmAhead() {
+  const near = byDistance(ahead)
+  if (!near.length) return
+  const list = currentList()
+  const at = places.get(near[0])
+  let rest = null
+  if (list !== later.list || Math.abs(at - later.from) >= LATER_STEP) {
+    later = { list, from: at }
+    // onwards from here, and then back towards the start
+    rest = [...list.slice(at), ...list.slice(0, at).reverse()]
+  }
+  warmPreviews(near.map((img) => items.get(img)), rest)
+}
+
+/**
+ * Have the server fetch these items' previews from MEGA, in this order, instead of any it was
+ * asked for before. With rest, it goes on with those when it has time.
+ */
+export function warmPreviews(list, rest = null) {
+  const pick = (from, max) =>
+    from
+      .filter(fromMega)
+      .slice(0, max)
+      .map(({ handle, path }) => ({ handle, path }))
+  const files = pick(list, MAX_WARM)
   if (!files.length) return
   fetch('/api/mega/previews', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ files }),
+    body: JSON.stringify({ files, later: rest && pick(rest, MAX_LATER) }),
   }).catch(() => {}) // the images still load without it
 }
 

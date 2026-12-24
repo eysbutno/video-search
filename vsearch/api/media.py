@@ -63,6 +63,11 @@ def _cache_dir() -> Path:
     return path
 
 
+def photo_dir() -> Path:
+    """Return where photos converted for the browser are kept."""
+    return resolve(_load_config()["app"]["thumb_dir"]) / "photos"
+
+
 def _cache_name(source: Path, *parts: object) -> str:
     stat = source.stat()
     key = f"{source}|{stat.st_size}|{stat.st_mtime_ns}|" + "|".join(map(str, parts))
@@ -114,7 +119,8 @@ def browser_image(source: Path) -> Path:
     """Return the photo itself if a browser can show it, else a cached JPEG copy (e.g. HEIC)."""
     if source.suffix.lower() in BROWSER_IMAGE:
         return source
-    target = _cache_dir() / _cache_name(source, "full")
+    photo_dir().mkdir(parents=True, exist_ok=True)
+    target = photo_dir() / _cache_name(source, "full")
     if target.is_file():
         return target
     with _lock(target):

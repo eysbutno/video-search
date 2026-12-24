@@ -56,7 +56,8 @@ _preview_locks: dict[str, threading.Lock] = {}
 _preview_guard = threading.Lock()
 # MEGAcmd calls at once. Each preview takes a round trip to MEGA of up to half a second, but
 # MEGAcmd fetches all those waiting in one request, so many at once take hardly longer than one.
-PREVIEW_WORKERS = 16
+PREVIEW_WORKERS = 32
+LATER_WORKERS = 24  # of those, for previews nobody is looking at yet; the rest stay free
 _preview_slots = threading.Semaphore(PREVIEW_WORKERS + 4)  # some for tiles that ask by themselves
 
 
@@ -99,17 +100,24 @@ class Previews:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._waiting: deque[tuple[str, str]] = deque()
+        self._later: deque[tuple[str, str]] = deque()  # only when nothing is waiting
         self._workers = 0
+        self._on_later = 0  # workers busy with one of those
 
-    def want(self, files: list[tuple[str, str]]) -> None:
+    def want(
+        self, files: list[tuple[str, str]], later: list[tuple[str, str]] | None = None
+    ) -> None:
         """Fetch the previews of these (handle, path), in this order.
 
         Replaces what was asked for before and hasn't been started: after a scroll, the
-        tiles that were passed don't matter any more.
+        tiles that were passed don't matter any more. `later` is for when there is nothing
+        else to do; it also replaces the last one, unless it is None.
         """
         with self._lock:
             self._waiting = deque(files)
-            new = min(PREVIEW_WORKERS - self._workers, len(files))
+            if later is not None:
+                self._later = deque(later)
+            new = min(PREVIEW_WORKERS - self._workers, len(files) + len(self._later))
             self._workers += new
         for _ in range(new):
             threading.Thread(target=self._work, daemon=True).start()
@@ -117,15 +125,23 @@ class Previews:
     def _work(self) -> None:
         while True:
             with self._lock:
-                if not self._waiting:
+                is_later = not self._waiting
+                if not is_later:
+                    handle, path = self._waiting.popleft()
+                elif self._later and self._on_later < LATER_WORKERS:
+                    handle, path = self._later.popleft()
+                    self._on_later += 1
+                else:
                     self._workers -= 1
                     return
-                handle, path = self._waiting.popleft()
             try:
                 if media.raw_path(handle, path) is None:  # else it's made when asked for
                     preview(handle, path)
             except Exception:
                 pass  # the tile asks again itself, and gets the error
+            if is_later:
+                with self._lock:
+                    self._on_later -= 1
 
 
 previews = Previews()
@@ -149,7 +165,7 @@ class Downloads:
             return {"state": "done", "bytes": size, "size": size}
         with self._lock:
             job = self._jobs.get(handle)
-            if job is None or job["state"] == "failed":
+            if job is None or job["state"] in ("failed", "done"):  # done, but deleted since
                 job = {"state": "queued", "error": None, "size": size, "started": time.time()}
                 self._jobs[handle] = job
                 threading.Thread(target=self._run, args=(handle, path, job), daemon=True).start()

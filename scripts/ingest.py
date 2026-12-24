@@ -46,7 +46,7 @@ from concurrent.futures import (
 from dataclasses import dataclass, field
 from pathlib import Path
 from sqlite3 import Connection
-from typing import Any, TypeVar
+from typing import IO, Any, TypeVar
 
 import numpy as np
 import yaml
@@ -55,6 +55,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # so vsearch imports when run as a script
 
 from vsearch import db  # noqa: E402
+from vsearch.config import load_config, resolve  # noqa: E402
 
 T = TypeVar("T")
 
@@ -225,6 +226,26 @@ def _delete_proxy(clip_dir: Path) -> str | None:
     return None
 
 
+def _hold(handle: str) -> IO[str]:
+    """Mark a file's download folder as in use, so the web UI doesn't clean it up.
+
+    Windows doesn't let anyone delete the mark while it is open here. Release it with _release.
+    """
+    folder = resolve(load_config()["script"]["download"]["raw_dir"]) / handle.removeprefix("H:")
+    folder.mkdir(parents=True, exist_ok=True)
+    return open(folder / ".in-use", "w", encoding="utf-8")
+
+
+def _release(mark: IO[str]) -> None:
+    mark.close()
+    path = Path(mark.name)
+    path.unlink(missing_ok=True)
+    try:
+        path.parent.rmdir()  # if the download failed
+    except OSError:
+        pass
+
+
 def _delete_raw(raw: Path, handle: str) -> str | None:
     """Delete one file's download from MEGA; return a warning if that didn't work."""
     # Downloads are in a folder named after the handle; anything else isn't ours to delete.
@@ -311,6 +332,7 @@ def _process(
     # Copies of the same video share a proxy directory, so only one runs at a time.
     busy: set[str] = set()
     parked: list[Job] = []
+    held: dict[str, IO[str]] = {}  # {handle: mark on its download folder}
     finished = failed = 0
     total = len(todo)
     width = len(str(total))
@@ -365,6 +387,7 @@ def _process(
         while queue or running:
             while queue and len(running) + len(parked) < max_active:
                 job = queue.popleft()
+                held[job.handle] = _hold(job.handle)
                 start(job, "download", job.path, job.handle)
 
             # The timeout keeps Ctrl+C responsive on Windows, and refreshes the status.
@@ -423,6 +446,7 @@ def _process(
                         summary += f" ({_describe(job)}, {_fmt_speed(job.duration, wall)} overall)"
                     outcome = f"{summary}\n{' ' * (len(tag()) + 1)}{_stage_report(job)}"
                 progress.event(f"{tag()} {job.path}: {outcome}")
+                _release(held.pop(job.handle))
                 if stored and not keep_raw and job.raw is not None:
                     if warning := _delete_raw(job.raw, job.handle):
                         progress.event(warning)
@@ -441,6 +465,8 @@ def _process(
         progress.close()
         for pool in pools.values():
             pool.shutdown(cancel_futures=True)
+        for mark in held.values():
+            _release(mark)
 
     elapsed = progress.elapsed()
     print(
